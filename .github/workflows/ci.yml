@@ -59,16 +59,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Konteynerlarni yig'ish va API sog'ligini tekshirish
-        working-directory: deploy
+      - name: Serverga o'rnatish skriptini boshidan oxirigacha sinash
         run: |
-          sed -e 's/^SECRET_KEY=.*/SECRET_KEY=ci-only-secret-key-ci-only-secret-key-0123456789/' -e 's/^DB_PASSWORD=.*/DB_PASSWORD=ci/' .env.example > .env
-          sudo mkdir -p /var/www/mebelpos/media /var/backups/mebelpos
-          docker compose up -d --build --wait --wait-timeout 180
-          curl -fsS http://localhost:8000/api/health/
-          curl -fsS http://localhost:3001/ > /dev/null
-          for i in $(seq 1 15); do ls /var/backups/mebelpos/*.dump && exit 0; sleep 2; done
+          sudo SKIP_DNS=1 bash deploy/ornatish.sh mebelpos.localhost < /dev/null
+          get() { curl -kfsS --retry 10 --retry-all-errors --retry-delay 2 --resolve "$1:443:127.0.0.1" "https://$1$2"; }
+          get api.mebelpos.localhost /api/health/
+          get admin.mebelpos.localhost /login > /dev/null
+          get app.mebelpos.localhost / > /dev/null
+          curl -ks -o /dev/null -w '%{redirect_url}' --resolve mebelpos.localhost:443:127.0.0.1 https://mebelpos.localhost/apk | grep -x https://api.mebelpos.localhost/api/v1/shops/app/download/
+          sudo touch /var/www/mebelpos/media/sinov.apk
+          curl -ksI --resolve api.mebelpos.localhost:443:127.0.0.1 https://api.mebelpos.localhost/media/sinov.apk | grep -i "vnd.android.package-archive"
+          for i in $(seq 1 15); do sudo sh -c 'ls /var/backups/mebelpos/*.dump' && exit 0; sleep 2; done
           exit 1
+      - name: Imzo kaliti Android vositalariga mosligi
+        shell: pwsh
+        run: |
+          $s = (Get-Content deploy/imzo_kaliti.ps1 -Raw) -replace '(?m)^\$openssl = .*$', '$openssl = "openssl"'
+          Set-Content "$env:RUNNER_TEMP/k.ps1" $s
+          & "$env:RUNNER_TEMP/k.ps1" -Papka "$env:RUNNER_TEMP/kalit"
+          $t = Get-Content "$env:RUNNER_TEMP/kalit/GITHUB_SECRETS.txt"
+          keytool -list -keystore "$env:RUNNER_TEMP/kalit/release.keystore" -storepass $t[8] -alias mebelpos
+          if ($LASTEXITCODE) { exit 1 }
       - if: failure()
         working-directory: deploy
-        run: docker compose logs --tail 80
+        run: sudo docker compose logs --tail 80

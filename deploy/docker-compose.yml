@@ -36,7 +36,7 @@ services:
       postgres:
         condition: service_healthy
     volumes:
-      # nginx shu papkadan APK va rasmlarni beradi
+      # Caddy shu papkadan APK va rasmlarni beradi
       - /var/www/mebelpos/media:/app/media
     ports:
       - "127.0.0.1:8000:8000"
@@ -89,5 +89,25 @@ services:
     ports:
       - "127.0.0.1:3001:80"
 
+  # HTTPS va domenlar. Faqat serverda (COMPOSE_PROFILES=server)
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["server"]
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:-mebelpos.uz}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /var/www/mebelpos/media:/media:ro
+      - caddy_data:/data
+    depends_on:
+      backend:
+        condition: service_healthy
+
 volumes:
+  caddy_data:
   pgdata:

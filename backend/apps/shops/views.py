@@ -2,7 +2,7 @@ import io
 from django.core.management import call_command
 from django.db import connection, transaction
 from django.db.models import Count, Sum
-from django.http import FileResponse, HttpResponse
+from django.http import FileResponse, HttpResponse, HttpResponseRedirect
 from django.utils import timezone
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
@@ -181,12 +181,15 @@ class DownloadLatestApkView(APIView):
 
     def get(self, request):
         release = AppRelease.objects.filter(is_active=True).order_by("-version_code").first()
+        if release and release.download_url and not release.apk_file:
+            return HttpResponseRedirect(release.download_url)
         if not release or not release.apk_file:
             return Response({"detail": "Yuklash uchun APK fayl topilmadi."}, status=404)
         return FileResponse(
             release.apk_file.open("rb"),
             as_attachment=True,
             filename=f"mebelpos-v{release.version_name}.apk",
+            content_type="application/vnd.android.package-archive",
         )
 
 

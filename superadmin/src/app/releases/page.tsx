@@ -25,6 +25,9 @@ export default function ReleasesPage() {
     force_update: false,
   });
 
+  const [file, setFile] = useState<File | null>(null);
+  const [saving, setSaving] = useState(false);
+
   async function load() {
     const res = await apiFetch<{ results: ReleaseItem[] }>("/shops/releases/");
     setReleases(res.results || []);
@@ -36,18 +39,22 @@ export default function ReleasesPage() {
 
   async function handlePublish(e: React.FormEvent) {
     e.preventDefault();
+    if (!file && !form.download_url) return alert("APK faylni tanlang.");
+    setSaving(true);
     try {
-      await apiFetch("/shops/releases/", {
-        method: "POST",
-        body: JSON.stringify({
-          ...form,
-          version_code: Number(form.version_code),
-        }),
-      });
+      const body = new FormData();
+      Object.entries(form).forEach(([key, value]) => body.append(key, String(value)));
+      body.append("is_active", "true"); // forma orqali yuborilganda jim qolsa server "false" deb oladi
+      if (file) body.append("apk_file", file);
+      await apiFetch("/shops/releases/", { method: "POST", body });
+      setFile(null);
+      (e.target as HTMLFormElement).reset();
       setForm({ version_name: "", version_code: form.version_code + 1, changelog: "", download_url: "", force_update: false });
       load();
     } catch (err) {
       alert((err as Error).message);
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -89,11 +96,20 @@ export default function ReleasesPage() {
               </div>
             </div>
             <div>
-              <label className="text-xs font-medium text-slate-600">APK yuklash havolasi (ixtiyoriy)</label>
+              <label className="text-xs font-medium text-slate-600">APK fayl</label>
+              <input
+                type="file"
+                accept=".apk"
+                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                className="w-full mt-1 text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-600">yoki tashqi havola</label>
               <input
                 value={form.download_url}
                 onChange={(e) => setForm({ ...form, download_url: e.target.value })}
-                placeholder="https://api.mebelpos.uz/media/apk_releases/mebelpos.apk"
+                placeholder="https://..."
                 className="w-full mt-1 px-3 py-2 border rounded-lg text-sm"
               />
             </div>
@@ -117,9 +133,10 @@ export default function ReleasesPage() {
             </label>
             <button
               type="submit"
+              disabled={saving}
               className="w-full py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold"
             >
-              Versiyani e&apos;lon qilish
+              {saving ? "Yuklanmoqda..." : <>Versiyani e&apos;lon qilish</>}
             </button>
           </form>
         </div>

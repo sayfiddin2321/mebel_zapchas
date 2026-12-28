@@ -1,5 +1,6 @@
 """Pul, ruxsat va sinxron qoidalarining regressiya testlari."""
 import io
+import tempfile
 import uuid
 from datetime import timedelta
 from decimal import Decimal as D
@@ -452,3 +453,21 @@ class SyncPullTests(BaseCase):
         self.push(self.e, "attendance_upsert", {**payload, "check_in": (check_in + timedelta(hours=1)).isoformat()})
         att = Attendance.objects.get()
         self.assertEqual((att.status, att.late_minutes, att.check_in), ("LATE", 40, check_in))
+
+
+class ReleaseTests(BaseCase):
+    def test_uploaded_apk_is_downloadable_without_login(self):
+        admin = User.objects.create_superuser("+998901000099", "pass123")
+        client = APIClient()
+        client.force_authenticate(admin)
+        with tempfile.TemporaryDirectory() as media, self.settings(MEDIA_ROOT=media):
+            body = {"version_name": "1.1.0", "version_code": 5, "download_url": "", "force_update": "false", "is_active": "true"}
+            bad = client.post("/api/v1/shops/releases/", {**body, "apk_file": SimpleUploadedFile("x.exe", b"x")})
+            self.assertEqual(bad.status_code, 400)
+            ok = client.post("/api/v1/shops/releases/", {**body, "apk_file": SimpleUploadedFile("m.apk", b"PK-apk")})
+            self.assertEqual(ok.status_code, 201, ok.data)
+            res = APIClient().get("/api/v1/shops/app/download/")
+            self.assertEqual(b"".join(res.streaming_content), b"PK-apk")
+            self.assertEqual(APIClient().get("/api/v1/shops/app/version/").data["version_code"], 5)
+        client.post("/api/v1/shops/releases/", {"version_name": "1.2.0", "version_code": 6, "is_active": "true", "download_url": "https://example.com/a.apk"})
+        self.assertRedirects(APIClient().get("/api/v1/shops/app/download/"), "https://example.com/a.apk", fetch_redirect_response=False)

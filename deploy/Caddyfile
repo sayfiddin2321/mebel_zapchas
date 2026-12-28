@@ -1,0 +1,30 @@
+# HTTPS sertifikatini Caddy o'zi oladi va yangilab turadi. DOMAIN deploy/.env dan keladi.
+
+# Mijozlarga beriladigan qisqa havola: https://DOMEN/apk
+{$DOMAIN} {
+	redir /apk https://api.{$DOMAIN}/api/v1/shops/app/download/ 302
+	redir https://app.{$DOMAIN} 302
+}
+
+api.{$DOMAIN} {
+	request_body {
+		max_size 150MB
+	}
+	handle_path /media/* {
+		root * /media
+		@apk path *.apk
+		header @apk Content-Type application/vnd.android.package-archive
+		file_server
+	}
+	handle {
+		reverse_proxy backend:8000
+	}
+}
+
+admin.{$DOMAIN} {
+	reverse_proxy superadmin:3000
+}
+
+app.{$DOMAIN} {
+	reverse_proxy webapp:80
+}

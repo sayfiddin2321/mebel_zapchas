@@ -3,14 +3,16 @@ name: Android APK yig'ish
 on:
   workflow_dispatch:
     inputs:
-      api_base_url:
-        description: "Server API manzili"
+      domain:
+        description: "Domeningiz (masalan mebelpos.uz)"
         required: true
-        default: "https://api.mebelpos.uz/api/v1"
       version_name:
         description: "Versiya nomi (masalan 1.1.0)"
         required: true
         default: "1.1.0"
+
+permissions:
+  contents: write # Releases bo'limiga APK qo'yish uchun
 
 jobs:
   build-apk:
@@ -19,6 +21,7 @@ jobs:
       # Har safar o'sadi: Android faqat kattaroq versionCode ni yangilanish deb oladi
       VERSION_CODE: ${{ github.run_number }}
       VERSION_NAME: ${{ inputs.version_name }}
+      DOMAIN: ${{ inputs.domain }}
       KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -35,6 +38,11 @@ jobs:
             exit 1
           fi
 
+      - name: Server ishlayotganini tekshirish
+        run: |
+          [[ "$DOMAIN" =~ ^[a-z0-9.-]+\.[a-z]{2,}$ && "$VERSION_NAME" =~ ^[0-9][0-9a-zA-Z.-]*$ ]] || { echo "::error::Domen yoki versiya noto'g'ri yozilgan."; exit 1; }
+          curl -fsS -m 30 "https://api.$DOMAIN/api/health/" || { echo "::error::https://api.$DOMAIN javob bermadi. Avval serverni o'rnating."; exit 1; }
+
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -44,11 +52,9 @@ jobs:
           java-version: "17"
 
       - name: Veb qismini yig'ish
-        env:
-          VITE_API_URL: ${{ inputs.api_base_url }}
         run: |
           npm ci
-          VITE_APP_VERSION_CODE="$VERSION_CODE" VITE_APP_VERSION_NAME="$VERSION_NAME" npm run build
+          VITE_API_URL="https://api.$DOMAIN/api/v1" VITE_APP_VERSION_CODE="$VERSION_CODE" VITE_APP_VERSION_NAME="$VERSION_NAME" npm run build
 
       - name: Android loyihasini tayyorlash
         run: |
@@ -73,9 +79,14 @@ jobs:
             -Pandroid.injected.signing.key.password="$KEYSTORE_PASSWORD"
           cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/mebelpos-$VERSION_NAME.apk"
           "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify "$RUNNER_TEMP/mebelpos-$VERSION_NAME.apk"
-          echo "Super Admin > Relizlar bo'limiga kiriting: versiya **$VERSION_NAME**, version_code **$VERSION_CODE**" >> "$GITHUB_STEP_SUMMARY"
+          echo "Super Admin > APK versiyalar bo'limiga APK faylni yuklang: versiya nomi **$VERSION_NAME**, versiya kodi **$VERSION_CODE**" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
           name: mebelpos-android-apk
           path: ${{ runner.temp }}/mebelpos-*.apk
+      - name: Releases bo'limiga qo'yish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION_NAME" "$RUNNER_TEMP/mebelpos-$VERSION_NAME.apk" --target "$GITHUB_SHA" --title "MebelPOS $VERSION_NAME" --notes "Versiya kodi: $VERSION_CODE. Server: $DOMAIN"

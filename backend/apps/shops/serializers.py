@@ -194,6 +194,11 @@ class AppReleaseSerializer(serializers.ModelSerializer):
             "published_at",
         ]
 
+    def validate_apk_file(self, value):
+        if value and not value.name.lower().endswith(".apk"):
+            raise serializers.ValidationError("Faqat .apk fayl yuklang.")
+        return value
+
     def get_resolved_download_url(self, obj):
         if obj.download_url:
             return obj.download_url
