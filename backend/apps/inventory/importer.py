@@ -9,7 +9,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 from apps.common.exceptions import BusinessError
 from apps.common.utils import MONEY, QTY, to_decimal
 from apps.inventory.models import Category, Product, Unit
-from apps.inventory.services import create_product, log_price_change
+from apps.inventory.services import create_product, log_price_change, refresh_usd_prices
 
 COLUMNS = ["Nomi", "Shtrix-kod", "Kategoriya", "Birlik", "Kelish narxi", "Sotish narxi", "Ulgurji narx", "Qoldiq", "Min qoldiq", "Joyi"]
 MAX_ROWS = 5000
@@ -99,8 +99,10 @@ def import_products(*, shop, user, upload) -> dict:
                 if product:
                     # Mavjud mahsulotning qoldig'iga tegilmaydi: u kirim yoki inventarizatsiya bilan o'zgaradi
                     old_cost, old_sell = product.cost_price, product.sell_price
+                    changed = [k for k in ("cost_price", "sell_price", "wholesale_price") if k in fields and fields[k] != getattr(product, k)]
                     for key, value in fields.items():
                         setattr(product, key, value)
+                    refresh_usd_prices(product, *changed)
                     product.save()
                     log_price_change(product, old_cost, old_sell, user)
                     outcome = "updated"

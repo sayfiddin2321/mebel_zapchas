@@ -33,6 +33,11 @@ class ShopSerializer(serializers.ModelSerializer):
     owner_name = serializers.SerializerMethodField()
     owner_phone = serializers.SerializerMethodField()
 
+    def validate_usd_rate(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Dollar kursi 0 dan katta bo'lishi kerak.")
+        return value
+
     class Meta:
         model = Shop
         fields = [
@@ -41,6 +46,7 @@ class ShopSerializer(serializers.ModelSerializer):
             "phone",
             "address",
             "currency",
+            "usd_rate",
             "plan",
             "plan_name",
             "is_active",

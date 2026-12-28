@@ -512,7 +512,7 @@ export function ReportsScreen({ onBack, refreshTick }: PageProps) {
 }
 
 /* ---------------- Sozlamalar va jurnal ---------------- */
-interface ShopSettings { name: string; phone: string; address: string; receipt_footer: string; sms_enabled: boolean; allow_negative_stock: boolean; work_start_time: string; work_end_time: string; sms_balance: number; plan_name: string | null; subscription_expires_at: string | null }
+interface ShopSettings { name: string; phone: string; address: string; usd_rate: string; receipt_footer: string; sms_enabled: boolean; allow_negative_stock: boolean; work_start_time: string; work_end_time: string; sms_balance: number; plan_name: string | null; subscription_expires_at: string | null }
 interface AuditRow { id: number; user_name: string; action: string; summary: string; created_at: string }
 
 export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
@@ -528,9 +528,15 @@ export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
     <Field label={label}><input value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} className={inputCls} /></Field>
   );
   const save = () => run(async () => {
-    const { name, phone, address, receipt_footer, sms_enabled, allow_negative_stock, work_start_time, work_end_time } = form;
-    await api("/shops/my-shop/", "PATCH", { name, phone, address, receipt_footer, sms_enabled, allow_negative_stock, work_start_time, work_end_time });
-    toast("Sozlamalar saqlandi");
+    const { name, phone, address, usd_rate, receipt_footer, sms_enabled, allow_negative_stock, work_start_time, work_end_time } = form;
+    const res = await api<ShopSettings & { updated_usd_products?: number }>("/shops/my-shop/", "PATCH", {
+      name, phone, address, usd_rate: parseNum(usd_rate), receipt_footer, sms_enabled, allow_negative_stock, work_start_time, work_end_time,
+    });
+    toast(
+      res.updated_usd_products
+        ? `Kurs yangilandi — ${res.updated_usd_products} ta USD mahsulot narxi qayta hisoblandi!`
+        : "Sozlamalar saqlandi"
+    );
     onDataChanged();
   });
   return (
@@ -538,6 +544,14 @@ export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
       <ScreenHeader title="Do'kon sozlamalari" onBack={onBack} />
       <div className={`${cardCls} text-sm`}>Tarif: <b>{form.plan_name ?? "Tarifsiz"}</b> · obuna {form.subscription_expires_at ?? "cheklanmagan"} · SMS qoldig&apos;i {form.sms_balance}</div>
       <div className={`${cardCls} space-y-3`}>
+        <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
+          <Field label="Bugungi Dollar kursi (1 $ = so'm)">
+            <NumInput value={String(form.usd_rate ?? "")} onChange={(e) => setForm({ ...form, usd_rate: e.target.value })} />
+          </Field>
+          <p className="text-[11px] text-emerald-800">
+            Kursni o&apos;zgartirib saqlasangiz, do&apos;kondagi barcha <b>$ (USD)</b> mahsulotlarning so&apos;mdagi narxi avtomatik qayta hisoblanadi.
+          </p>
+        </div>
         {text("name", "Do'kon nomi")}{text("phone", "Telefon (chek va SMSda ko'rinadi)")}{text("address", "Manzil")}{text("receipt_footer", "Chek ostidagi matn")}
         <div className="grid grid-cols-2 gap-2.5">
           <Field label="Ish boshlanishi"><input type="time" value={form.work_start_time.slice(0, 5)} onChange={(e) => setForm({ ...form, work_start_time: e.target.value })} className={inputCls} /></Field>

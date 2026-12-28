@@ -63,9 +63,15 @@ class Product(TenantModel):
     barcode = models.CharField(max_length=64, blank=True, default="", db_index=True)
     category = models.ForeignKey(Category, on_delete=models.SET_NULL, null=True, blank=True, related_name="products")
     base_unit = models.ForeignKey(Unit, on_delete=models.PROTECT, related_name="products")
+    price_currency = models.CharField(
+        max_length=3, choices=[("UZS", "So'm"), ("USD", "Dollar ($)")], default="UZS"
+    )
     cost_price = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     sell_price = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     wholesale_price = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    cost_price_usd = models.DecimalField(max_digits=14, decimal_places=4, null=True, blank=True)
+    sell_price_usd = models.DecimalField(max_digits=14, decimal_places=4, null=True, blank=True)
+    wholesale_price_usd = models.DecimalField(max_digits=14, decimal_places=4, null=True, blank=True)
     stock_qty = models.DecimalField(max_digits=14, decimal_places=3, default=0)
     min_stock = models.DecimalField(max_digits=14, decimal_places=3, default=5)
     warehouse_location = models.CharField(max_length=64, blank=True, default="", help_text="Masalan: A-01, B-03, 2-qator")
@@ -132,6 +138,8 @@ class StockMovement(TenantModel):
         ("ADJUSTMENT", "Inventarizatsiya / Tuzatish"),
         ("WRITE_OFF", "Ombordan chiqim"),
         ("SUPPLIER_RETURN", "Ta'minotchiga qaytarish"),
+        ("RESERVE", "Bron (zakaz) band qilindi"),
+        ("RESERVE_RELEASE", "Bron bekor qilindi"),
     ]
 
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="stock_movements")

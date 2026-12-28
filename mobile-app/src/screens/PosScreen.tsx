@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Banknote, CreditCard, Eye, EyeOff, HandCoins, MapPin, Minus, Plus, ScanLine, Wallet, ShoppingCart, Trash2, UserRound } from "lucide-react";
-import { db, enqueueOp, makeUuid, type LocalCategory, type LocalCustomer, type LocalProduct, type LocalSale, type PaymentType } from "../lib/db";
+import { db, enqueueOp, makeUuid, type LocalCategory, type LocalCustomer, type LocalProduct, type LocalQuote, type LocalSale, type PaymentType } from "../lib/db";
 import { can, getShopMeta, type AuthUser } from "../lib/sync";
 import { addDays, formatUZS, localDate, normalizePhone, parseNum, round2, round3 } from "../lib/util";
 import { pulseElement } from "../lib/motion";
 import { Avatar, Btn, Chip, confirmAsk, Empty, Field, inputCls, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
 import ReceiptSheet from "../components/ReceiptSheet";
 import Scanner from "../components/Scanner";
+import { QuoteShareSheet } from "./QuotesScreen";
 
 interface CartLine {
   uuid: string;
@@ -58,6 +59,8 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
   const [category, setCategory] = useState<number | null>(null);
   const [scanning, setScanning] = useState(false);
   const [receipt, setReceipt] = useState<LocalSale | null>(null);
+  const [showQuoteSheet, setShowQuoteSheet] = useState(false);
+  const [savedQuote, setSavedQuote] = useState<LocalQuote | null>(null);
 
   const canDiscount = can(user, "can_give_discount");
   const canCost = can(user, "can_view_cost_price");
@@ -253,6 +256,11 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
       <Btn disabled={!lines.length || Boolean(cartProblem) || meta?.subscription_expired} onClick={() => setCheckout(true)}>
         To&apos;lovga o&apos;tish
       </Btn>
+      {lines.length > 0 && !meta?.subscription_expired && (
+        <Btn tone="gray" disabled={Boolean(cartProblem)} onClick={() => setShowQuoteSheet(true)}>
+          Smeta / Bron saqlash
+        </Btn>
+      )}
       {lines.length > 0 && (
         <button type="button" onClick={async () => (await confirmAsk("Savat tozalansinmi?")) && setCart([])} className="w-full text-xs text-slate-500 py-1">
           Savatni tozalash
@@ -322,7 +330,12 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
                   <span className={`text-xs font-medium ${p.stock_qty <= p.min_stock ? "text-rose-600 font-bold" : "text-slate-500"}`}>
                     {p.stock_qty} {p.base_unit_name}
                   </span>
-                  <span className="ml-auto text-sm font-bold text-brand-700 whitespace-nowrap">{formatUZS(p.sell_price)}</span>
+                  <span className="ml-auto text-sm font-bold text-brand-700 whitespace-nowrap">
+                    {formatUZS(p.sell_price)}
+                    {p.price_currency === "USD" && p.sell_price_usd != null && (
+                      <span className="ml-1 text-[11px] font-semibold text-emerald-700">(${p.sell_price_usd})</span>
+                    )}
+                  </span>
                 </div>
               </div>
             </button>
@@ -394,7 +407,137 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
         />
       )}
       {receipt && <ReceiptSheet sale={receipt} onClose={() => setReceipt(null)} />}
+      {showQuoteSheet && (
+        <QuoteCreateSheet
+          lines={lines}
+          total={total}
+          customer={customer}
+          onClose={() => setShowQuoteSheet(false)}
+          onDone={(quote) => {
+            setShowQuoteSheet(false);
+            setShowCart(false);
+            setCart([]);
+            setCustomer(null);
+            setSavedQuote(quote);
+            onDataChanged();
+          }}
+        />
+      )}
+      {savedQuote && <QuoteShareSheet quote={savedQuote} onClose={() => setSavedQuote(null)} />}
     </div>
+  );
+}
+
+function QuoteCreateSheet({
+  lines,
+  total,
+  customer,
+  onClose,
+  onDone,
+}: {
+  lines: PricedLine[];
+  total: number;
+  customer: LocalCustomer | null;
+  onClose: () => void;
+  onDone: (quote: LocalQuote) => void;
+}) {
+  const [name, setName] = useState(customer?.full_name || "");
+  const [phone, setPhone] = useState(customer?.phone || "+998");
+  const [isReserved, setIsReserved] = useState(true);
+  const [validUntil, setValidUntil] = useState(addDays(3));
+  const [note, setNote] = useState("");
+  const { busy, run } = useBusy();
+
+  const submit = () =>
+    run(async () => {
+      const uuid = makeUuid();
+      const now = new Date().toISOString();
+      const cleanPhone = phone.trim().length > 4 ? normalizePhone(phone) || phone.trim() : "";
+      const quote: LocalQuote = {
+        client_uuid: uuid,
+        customer_name: name.trim() || "Mijoz",
+        customer_phone: cleanPhone,
+        status: isReserved ? "RESERVED" : "OPEN",
+        is_reserved: isReserved,
+        valid_until: validUntil,
+        total_amount: total,
+        discount_amount: 0,
+        note: note.trim(),
+        items: lines.map((l) => ({
+          product_id: l.product.id,
+          product_name: l.product.name,
+          warehouse_location: l.product.warehouse_location,
+          unit_name: l.unit,
+          quantity: l.qtyNum,
+          unit_price: l.unitPrice,
+          subtotal: l.subtotal,
+        })),
+        created_at: now,
+        synced: 0,
+      };
+      const stockDelta: Record<string, number> = {};
+      if (isReserved) {
+        for (const l of lines) {
+          const base = round3(l.qtyNum * l.multiplier);
+          stockDelta[l.product.client_uuid] = (stockDelta[l.product.client_uuid] || 0) - base;
+        }
+      }
+      await db.transaction("rw", [db.quotes, db.products, db.sync_queue], async () => {
+        await db.quotes.put(quote);
+        if (isReserved) {
+          for (const [puuid, delta] of Object.entries(stockDelta)) {
+            const p = await db.products.get(puuid);
+            if (p) await db.products.update(puuid, { stock_qty: round3(p.stock_qty + delta) });
+          }
+        }
+        await enqueueOp(
+          uuid,
+          "quote_create",
+          {
+            is_reserved: isReserved,
+            customer_id: customer?.id,
+            customer_uuid: customer?.client_uuid,
+            customer_name: quote.customer_name,
+            customer_phone: cleanPhone,
+            valid_until: validUntil,
+            note: note.trim(),
+            items: lines.map((l) => ({
+              product_id: l.product.id,
+              product_uuid: l.product.client_uuid,
+              unit_id: l.unitId,
+              quantity: l.qtyNum,
+              unit_price: l.unitPrice,
+            })),
+          },
+          isReserved ? { stock_delta: stockDelta } : {}
+        );
+      });
+      toast(isReserved ? "Zakaz (Bron) saqlandi!" : "Smeta saqlandi!");
+      onDone(quote);
+    });
+
+  return (
+    <Sheet title={`Smeta / Bron — ${formatUZS(total)}`} onClose={onClose}>
+      <Field label="Mijoz / Usta ismi">
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Masalan: Usta Rustam" className={inputCls} />
+      </Field>
+      <Field label="Telefon raqami (Telegram / WhatsApp uchun)">
+        <input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} className={inputCls} />
+      </Field>
+      <Field label="Amal qilish muddati">
+        <input type="date" value={validUntil} onChange={(e) => setValidUntil(e.target.value)} className={inputCls} />
+      </Field>
+      <Field label="Izoh (ixtiyoriy)">
+        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Oshxona mebeli uchun" className={inputCls} />
+      </Field>
+      <label className="flex items-center gap-2.5 text-sm font-medium p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950">
+        <input type="checkbox" className="w-4 h-4" checked={isReserved} onChange={(e) => setIsReserved(e.target.checked)} />
+        Tovarlarni ombordan bron (band) qilib qo&apos;yish
+      </label>
+      <Btn disabled={busy} onClick={submit}>
+        {busy ? "Saqlanmoqda..." : isReserved ? "Bron qilib saqlash" : "Smeta sifatida saqlash"}
+      </Btn>
+    </Sheet>
   );
 }
 

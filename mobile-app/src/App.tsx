@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  Banknote, BarChart3, ClipboardList, Contact, Grid, History, Home, Monitor, Package, RefreshCw, Settings, ShoppingCart, Smartphone,
+  Banknote, BarChart3, ClipboardList, Contact, FileText, Grid, History, Home, Monitor, Package, RefreshCw, Settings, ShoppingCart, Smartphone,
   TriangleAlert, Truck, Users, Wallet,
 } from "lucide-react";
 import { Capacitor } from "@capacitor/core";
@@ -17,11 +17,12 @@ import InventoryScreen from "./screens/InventoryScreen";
 import NasiyaScreen from "./screens/NasiyaScreen";
 import MoreScreen from "./screens/MoreScreen";
 import SalesScreen from "./screens/SalesScreen";
+import QuotesScreen from "./screens/QuotesScreen";
 import { CashScreen, QueueScreen, ShiftScreen } from "./screens/CashScreens";
 import { CustomersScreen, ReportsScreen, SettingsScreen, StaffScreen, SuppliersScreen } from "./screens/ManageScreens";
 
 type TabId = "dashboard" | "pos" | "inventory" | "nasiya" | "more";
-export type Page = "sales" | "shift" | "cash" | "customers" | "suppliers" | "reports" | "staff" | "settings" | "queue";
+export type Page = "sales" | "quotes" | "shift" | "cash" | "customers" | "suppliers" | "reports" | "staff" | "settings" | "queue";
 
 /** Telefon ko'rinishi oynasi ichidamizmi */
 const IN_PREVIEW = window.self !== window.top;
@@ -209,6 +210,7 @@ function Shell({ setPreview }: { setPreview: (on: boolean) => void }) {
   const activeTab = tabs.some((n) => n.id === tab) ? tab : "dashboard";
   const isOwner = user.role === "SHOP_OWNER";
   const pages: Array<{ id: Page; label: string; icon: typeof Home; show: boolean }> = [
+    { id: "quotes", label: "Smeta / Zakaz (Bron)", icon: FileText, show: can(user, "can_sell") },
     { id: "sales", label: "Savdolar tarixi", icon: History, show: true },
     { id: "cash", label: "Kirim-chiqim, kassa", icon: Banknote, show: can(user, "can_manage_expenses") },
     { id: "shift", label: "Kassa smenasi", icon: ClipboardList, show: can(user, "can_sell") },
@@ -314,6 +316,7 @@ function Shell({ setPreview }: { setPreview: (on: boolean) => void }) {
       </div>
 
       <main className="lg:px-2 max-w-[1500px]">
+        {page === "quotes" && <QuotesScreen {...pageProps} />}
         {page === "sales" && <SalesScreen {...pageProps} />}
         {page === "shift" && <ShiftScreen {...pageProps} />}
         {page === "cash" && <CashScreen {...pageProps} />}

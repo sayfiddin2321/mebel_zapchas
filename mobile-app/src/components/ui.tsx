@@ -189,7 +189,7 @@ export function AskHost() {
         )}
         <div className="grid grid-cols-2 gap-2.5">
           <Btn tone="gray" onClick={() => finish(null)}>
-            Bekor qilish
+            Yo&apos;q
           </Btn>
           <Btn type="submit" tone={current.danger ? "red" : "blue"}>
             {current.ok ?? "Saqlash"}

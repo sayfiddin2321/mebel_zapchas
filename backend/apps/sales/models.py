@@ -153,3 +153,42 @@ class CashboxTransaction(TenantModel):
 
     class Meta:
         ordering = ["-created_at"]
+
+
+class Quote(TenantModel):
+    """Mebel ustalari uchun Smeta / Zakaz (ixtiyoriy ombor broni bilan)."""
+
+    STATUS_CHOICES = [
+        ("OPEN", "Ochiq smeta"),
+        ("RESERVED", "Bron qilingan"),
+        ("CONVERTED", "Savdoga aylantirilgan"),
+        ("CANCELLED", "Bekor qilingan"),
+    ]
+
+    customer = models.ForeignKey(Customer, on_delete=models.SET_NULL, null=True, blank=True, related_name="quotes")
+    customer_name = models.CharField(max_length=150, blank=True, default="")
+    customer_phone = models.CharField(max_length=20, blank=True, default="")
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES, default="OPEN", db_index=True)
+    is_reserved = models.BooleanField(default=False)
+    valid_until = models.DateField(null=True, blank=True)
+    total_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    discount_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    note = models.CharField(max_length=255, blank=True, default="")
+    converted_sale = models.OneToOneField(Sale, on_delete=models.SET_NULL, null=True, blank=True, related_name="source_quote")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="quotes")
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Smeta #{self.id} - {self.customer_name or 'Mijoz'} ({self.status})"
+
+
+class QuoteItem(TenantModel):
+    quote = models.ForeignKey(Quote, on_delete=models.CASCADE, related_name="items")
+    product = models.ForeignKey("inventory.Product", on_delete=models.PROTECT, related_name="quote_items")
+    unit = models.ForeignKey("inventory.Unit", on_delete=models.PROTECT)
+    quantity = models.DecimalField(max_digits=14, decimal_places=3)
+    base_quantity = models.DecimalField(max_digits=14, decimal_places=3)
+    unit_price = models.DecimalField(max_digits=14, decimal_places=2)
+    subtotal = models.DecimalField(max_digits=14, decimal_places=2)

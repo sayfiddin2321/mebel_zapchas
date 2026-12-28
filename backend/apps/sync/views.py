@@ -19,8 +19,8 @@ from apps.inventory.models import Category, Product, Supplier, Unit
 from apps.inventory.serializers import CategorySerializer, ProductSerializer, SupplierSerializer, UnitSerializer
 from apps.nasiya.models import Debt
 from apps.nasiya.views import DebtSerializer
-from apps.sales.models import CashShift, Customer, Expense, Sale
-from apps.sales.serializers import CashShiftSerializer, CustomerSerializer, ExpenseSerializer, SaleSerializer
+from apps.sales.models import CashShift, Customer, Expense, Quote, Sale
+from apps.sales.serializers import CashShiftSerializer, CustomerSerializer, ExpenseSerializer, QuoteSerializer, SaleSerializer
 from apps.shops.models import Shop
 from apps.sync.models import SyncOperationLog
 from apps.sync.operations import apply_operation
@@ -170,6 +170,13 @@ class SyncPullView(APIView):
                 own(scoped(Attendance), "employee").filter(date__gte=history.date()).select_related("employee", "approved_by"),
             ),
             "shifts": (CashShiftSerializer, own(scoped(CashShift), "user").filter(opened_at__gte=history).select_related("user")),
+            "quotes": (
+                QuoteSerializer,
+                scoped(Quote)
+                .filter(Q(status__in=["OPEN", "RESERVED"]) | Q(updated_at__gte=history))
+                .select_related("customer", "created_by")
+                .prefetch_related("items__product", "items__unit"),
+            ),
         }
         if user_can(user, "can_stock_in"):
             sources["suppliers"] = (SupplierSerializer, scoped(Supplier))
@@ -209,6 +216,7 @@ class SyncPullView(APIView):
                     "phone": shop.phone,
                     "address": shop.address,
                     "currency": shop.currency,
+                    "usd_rate": float(shop.usd_rate),
                     "sms_enabled": shop.sms_enabled,
                     "sms_balance": shop.sms_balance,
                     "allow_negative_stock": shop.allow_negative_stock,

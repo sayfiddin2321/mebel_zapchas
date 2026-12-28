@@ -24,10 +24,79 @@ def log_price_change(product, old_cost, old_sell, user):
         )
 
 
+def apply_usd_pricing(shop, fields: dict) -> dict:
+    """Agar mahsulot USD da belgilangan bo'lsa, do'konning kunlik kursi bo'yicha UZS narxini hisoblaydi."""
+    if fields.get("price_currency") != "USD":
+        return fields
+    rate = Decimal(str(shop.usd_rate or 0))
+    if rate <= 0:
+        raise BusinessError("Do'kon uchun dollar kursi 0 dan katta bo'lishi kerak.")
+    if fields.get("cost_price_usd") is not None:
+        fields["cost_price"] = (Decimal(str(fields["cost_price_usd"])) * rate).quantize(MONEY)
+    if fields.get("sell_price_usd") is not None:
+        fields["sell_price"] = (Decimal(str(fields["sell_price_usd"])) * rate).quantize(MONEY)
+    if fields.get("wholesale_price_usd") is not None:
+        fields["wholesale_price"] = (Decimal(str(fields["wholesale_price_usd"])) * rate).quantize(MONEY)
+    return fields
+
+
+def refresh_usd_prices(product, *keys) -> list[str]:
+    """So'mda o'zgargan narxni dollar narxiga ham o'tkazadi, aks holda kurs yangilanganda eski narx qaytib keladi."""
+    rate = Decimal(str(product.shop.usd_rate or 0))
+    if product.price_currency != "USD" or rate <= 0:
+        return []
+    for key in keys:
+        value = getattr(product, key)
+        setattr(product, f"{key}_usd", None if value is None else (Decimal(value) / rate).quantize(Decimal("0.0001")))
+    return [f"{key}_usd" for key in keys]
+
+
+@transaction.atomic
+def reprice_usd_products(*, shop, user) -> int:
+    """Do'kon dollar kursi o'zgarganda barcha USD mahsulotlarning UZS narxlarini avtomatik yangilaydi."""
+    rate = Decimal(str(shop.usd_rate or 0))
+    if rate <= 0:
+        raise BusinessError("Dollar kursi 0 dan katta bo'lishi kerak.")
+    updated_count = 0
+    usd_products = Product.objects.select_for_update().filter(shop=shop, price_currency="USD", is_deleted=False)
+    for prod in usd_products:
+        old_cost, old_sell = prod.cost_price, prod.sell_price
+        changed = False
+        if prod.cost_price_usd is not None:
+            new_cost = (prod.cost_price_usd * rate).quantize(MONEY)
+            if new_cost != prod.cost_price:
+                prod.cost_price = new_cost
+                changed = True
+        if prod.sell_price_usd is not None:
+            new_sell = (prod.sell_price_usd * rate).quantize(MONEY)
+            if new_sell != prod.sell_price:
+                prod.sell_price = new_sell
+                changed = True
+        if prod.wholesale_price_usd is not None:
+            new_wh = (prod.wholesale_price_usd * rate).quantize(MONEY)
+            if new_wh != prod.wholesale_price:
+                prod.wholesale_price = new_wh
+                changed = True
+        if changed:
+            prod.save(update_fields=["cost_price", "sell_price", "wholesale_price"])
+            log_price_change(prod, old_cost, old_sell, user)
+            updated_count += 1
+    log_audit(
+        shop=shop,
+        user=user,
+        action="UPDATE",
+        entity_type="Shop",
+        entity_id=shop.id,
+        summary=f"Dollar kursi {rate:g} so'mga yangilandi ({updated_count} ta mahsulot qayta hisoblandi)",
+    )
+    return updated_count
+
+
 @transaction.atomic
 def create_product(*, shop, user, initial_stock=0, **fields) -> Product:
     """Boshlang'ich qoldiq ham ombor jurnali (StockMovement) orqali yoziladi."""
     initial = to_decimal(initial_stock, "Boshlang'ich qoldiq", minimum=0, quant=QTY)
+    apply_usd_pricing(shop, fields)
     product = Product.objects.create(shop=shop, stock_qty=0, **fields)
     if initial > 0:
         StockMovement.record(
@@ -74,7 +143,8 @@ def create_stock_in(
         old_cost = product.cost_price
         if base_qty > 0 and subtotal > 0:
             product.cost_price = (subtotal / base_qty).quantize(MONEY)
-            product.save(update_fields=["cost_price"])
+            usd_fields = refresh_usd_prices(product, "cost_price") if product.cost_price != old_cost else []
+            product.save(update_fields=["cost_price", *usd_fields])
             log_price_change(product, old_cost, product.sell_price, user)
         StockMovement.record(
             shop=shop, product=product, movement_type="STOCK_IN", delta_qty_base=base_qty, unit=unit, input_qty=qty,

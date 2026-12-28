@@ -14,7 +14,18 @@ from apps.common.exceptions import BusinessError
 from apps.common.permissions import user_can
 from apps.common.utils import MONEY, QTY, normalize_phone, parse_client_datetime, to_decimal
 from apps.inventory.models import PriceHistory, Product, StockMovement
-from apps.sales.models import CashboxTransaction, CashShift, Customer, Expense, Sale, SaleItem, SaleReturn, SaleReturnItem
+from apps.sales.models import (
+    CashboxTransaction,
+    CashShift,
+    Customer,
+    Expense,
+    Quote,
+    QuoteItem,
+    Sale,
+    SaleItem,
+    SaleReturn,
+    SaleReturnItem,
+)
 
 ZERO = Decimal("0")
 
@@ -447,3 +458,197 @@ def close_shift(*, shift: CashShift, user, counted_cash, note="", closed_at=None
             summary=f"Smena farqi: {shift.user.full_name} {shift.difference:+g}",
         )
     return shift
+
+
+@transaction.atomic
+def create_quote(
+    *,
+    shop,
+    user,
+    items,
+    is_reserved: bool = False,
+    discount_amount=0,
+    customer=None,
+    customer_name="",
+    customer_phone="",
+    valid_until=None,
+    note="",
+    client_uuid=None,
+) -> Quote:
+    """Smeta yoki ombor bronli Zakaz yaratadi."""
+    if not items:
+        raise BusinessError("Kamida bitta mahsulot kiriting.")
+    if customer and customer.shop_id != shop.id:
+        raise BusinessError("Mijoz topilmadi.")
+    if not customer and customer_phone:
+        customer = get_or_create_customer(shop, customer_phone, customer_name)
+
+    discount = to_decimal(discount_amount or 0, "Chegirma", minimum=0, quant=MONEY)
+    if discount > 0 and not user_can(user, "can_give_discount"):
+        raise BusinessError("Chegirma berishga ruxsatingiz yo'q.")
+
+    eff_valid = valid_until or (timezone.localdate() + timedelta(days=3))
+    extra = {"client_uuid": client_uuid} if client_uuid else {}
+    quote = Quote.objects.create(
+        shop=shop,
+        customer=customer,
+        customer_name=(customer_name or (customer.full_name if customer else "")).strip()[:150],
+        customer_phone=(normalize_phone(customer_phone) if customer_phone else (customer.phone if customer else "")),
+        is_reserved=bool(is_reserved),
+        status="RESERVED" if is_reserved else "OPEN",
+        valid_until=eff_valid,
+        discount_amount=discount,
+        note=(note or "")[:255],
+        created_by=user,
+        **extra,
+    )
+
+    wholesale = bool(customer and customer.price_type == "WHOLESALE")
+    total = ZERO
+    for row in items:
+        product = Product.objects.select_for_update().filter(pk=row["product"].pk, shop=shop, is_deleted=False).first()
+        if not product:
+            raise BusinessError("Smeta mahsuloti topilmadi.")
+        unit = row.get("unit") or product.base_unit
+        qty = to_decimal(row.get("quantity"), "Miqdor", positive=True, quant=QTY)
+        base_qty = product.convert_to_base_qty(qty, unit).quantize(QTY)
+        prices = _list_prices(product, unit, wholesale)
+        raw_price = row.get("unit_price")
+        unit_price = prices[0] if raw_price is None else to_decimal(raw_price, "Narx", minimum=0, quant=MONEY)
+        if not user_can(user, "can_give_discount") and unit_price < min(prices):
+            raise BusinessError(f"'{product.name}' narxini pasaytirishga ruxsatingiz yo'q.")
+
+        if is_reserved and not shop.allow_negative_stock and product.stock_qty < base_qty:
+            raise BusinessError(
+                f"Bron uchun '{product.name}' qoldig'i yetarli emas ({product.stock_qty:g} {product.base_unit.short_name})."
+            )
+
+        subtotal = (qty * unit_price).quantize(MONEY)
+        total += subtotal
+        QuoteItem.objects.create(
+            shop=shop,
+            quote=quote,
+            product=product,
+            unit=unit,
+            quantity=qty,
+            base_quantity=base_qty,
+            unit_price=unit_price,
+            subtotal=subtotal,
+        )
+        if is_reserved:
+            StockMovement.record(
+                shop=shop,
+                product=product,
+                movement_type="RESERVE",
+                delta_qty_base=-base_qty,
+                unit=unit,
+                input_qty=qty,
+                reference_id=f"QUOTE-{quote.id}",
+                note=f"Bron: {quote.customer_name or 'Mijoz'}",
+                created_by=user,
+            )
+
+    if discount > total:
+        raise BusinessError("Chegirma smeta summasidan katta.")
+    quote.total_amount = total
+    quote.save(update_fields=["total_amount"])
+    log_audit(
+        shop=shop,
+        user=user,
+        action="CREATE",
+        entity_type="Quote",
+        entity_id=quote.id,
+        summary=f"{'Bron' if is_reserved else 'Smeta'} #{quote.id}: {quote.customer_name or 'Mijoz'} ({total:g})",
+    )
+    return quote
+
+
+@transaction.atomic
+def cancel_quote(*, quote: Quote, user) -> Quote:
+    quote = Quote.objects.select_for_update().get(pk=quote.pk)
+    if quote.status in ("CONVERTED", "CANCELLED"):
+        raise BusinessError("Bu smeta allaqachon yopilgan yoki bekor qilingan.")
+    if quote.is_reserved:
+        for item in quote.items.select_related("product", "unit"):
+            StockMovement.record(
+                shop=quote.shop,
+                product=item.product,
+                movement_type="RESERVE_RELEASE",
+                delta_qty_base=item.base_quantity,
+                unit=item.unit,
+                input_qty=item.quantity,
+                reference_id=f"QUOTE-{quote.id}",
+                note=f"Bron bekor qilindi (#{quote.id})",
+                created_by=user,
+            )
+    quote.status = "CANCELLED"
+    quote.save(update_fields=["status"])
+    log_audit(
+        shop=quote.shop,
+        user=user,
+        action="UPDATE",
+        entity_type="Quote",
+        entity_id=quote.id,
+        summary=f"Smeta #{quote.id} bekor qilindi",
+    )
+    return quote
+
+
+@transaction.atomic
+def convert_quote_to_sale(
+    *,
+    quote: Quote,
+    user,
+    payment_type="CASH",
+    paid_amount=0,
+    payments=None,
+    due_date=None,
+    note="",
+    customer_address="",
+) -> Sale:
+    """Smeta yoki Bronni 1 bosishda haqiqiy Savdoga aylantiradi (bron bo'lsa qoldiqni qayta hisoblab yechadi)."""
+    quote = Quote.objects.select_for_update().get(pk=quote.pk)
+    if quote.status in ("CONVERTED", "CANCELLED"):
+        raise BusinessError("Bu smetani savdoga aylantirib bo'lmaydi.")
+
+    q_items = list(quote.items.select_related("product", "unit"))
+    if not q_items:
+        raise BusinessError("Smetada mahsulot yo'q.")
+
+    # Agar avval bron qilingan bo'lsa, avval bronni bo'shatamiz, so'ng create_sale uni SALE sifatida yechadi
+    if quote.is_reserved:
+        for item in q_items:
+            StockMovement.record(
+                shop=quote.shop,
+                product=item.product,
+                movement_type="RESERVE_RELEASE",
+                delta_qty_base=item.base_quantity,
+                unit=item.unit,
+                input_qty=item.quantity,
+                reference_id=f"QUOTE-{quote.id}",
+                note=f"Smeta #{quote.id} savdoga o'tkazildi",
+                created_by=user,
+            )
+
+    sale = create_sale(
+        shop=quote.shop,
+        user=user,
+        items=[
+            {"product": it.product, "unit": it.unit, "quantity": it.quantity, "unit_price": it.unit_price}
+            for it in q_items
+        ],
+        payment_type=payment_type,
+        discount_amount=quote.discount_amount,
+        paid_amount=paid_amount,
+        payments=payments,
+        customer=quote.customer,
+        customer_name=quote.customer_name,
+        customer_phone=quote.customer_phone,
+        customer_address=customer_address,
+        due_date=due_date,
+        note=note or quote.note or f"Smeta #{quote.id} asosida",
+    )
+    quote.status = "CONVERTED"
+    quote.converted_sale = sale
+    quote.save(update_fields=["status", "converted_sale"])
+    return sale

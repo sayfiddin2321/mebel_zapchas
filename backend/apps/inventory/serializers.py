@@ -89,9 +89,13 @@ class ProductSerializer(serializers.ModelSerializer):
             "category_name",
             "base_unit",
             "base_unit_name",
+            "price_currency",
             "cost_price",
             "sell_price",
             "wholesale_price",
+            "cost_price_usd",
+            "sell_price_usd",
+            "wholesale_price_usd",
             "stock_qty",
             "min_stock",
             "is_low_stock",
@@ -111,6 +115,7 @@ class ProductSerializer(serializers.ModelSerializer):
         if request and request.user.is_authenticated:
             if request.user.role == "EMPLOYEE" and not request.user.can_view_cost_price:
                 data["cost_price"] = None
+                data["cost_price_usd"] = None
         return data
 
     def _user(self):
@@ -140,7 +145,22 @@ class ProductSerializer(serializers.ModelSerializer):
         user = self._user()
         if user and user.role == "EMPLOYEE" and not user.can_view_cost_price:
             validated_data.pop("cost_price", None)
+            validated_data.pop("cost_price_usd", None)
         old_cost, old_sell = instance.cost_price, instance.sell_price
+        eff_currency = validated_data.get("price_currency", instance.price_currency)
+        if eff_currency == "USD":
+            from apps.inventory.services import apply_usd_pricing
+
+            merged = {
+                "price_currency": "USD",
+                "cost_price_usd": validated_data.get("cost_price_usd", instance.cost_price_usd),
+                "sell_price_usd": validated_data.get("sell_price_usd", instance.sell_price_usd),
+                "wholesale_price_usd": validated_data.get("wholesale_price_usd", instance.wholesale_price_usd),
+            }
+            apply_usd_pricing(instance.shop, merged)
+            for k in ("cost_price", "sell_price", "wholesale_price"):
+                if k in merged:
+                    validated_data[k] = merged[k]
         updated = super().update(instance, validated_data)
         log_price_change(updated, old_cost, old_sell, user)
         return updated

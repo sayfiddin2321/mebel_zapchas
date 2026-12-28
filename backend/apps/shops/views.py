@@ -1,6 +1,6 @@
 import io
 from django.core.management import call_command
-from django.db import connection
+from django.db import connection, transaction
 from django.db.models import Count, Sum
 from django.http import FileResponse, HttpResponse
 from django.utils import timezone
@@ -115,15 +115,34 @@ class CurrentShopSettingsView(APIView):
             return Response({"detail": "Foydalanuvchi do'konga biriktirilmagan."}, status=400)
         return Response(ShopSerializer(request.user.shop).data)
 
+    @transaction.atomic
     def patch(self, request):
         if request.user.role not in ("SHOP_OWNER", "SUPER_ADMIN") or not request.user.shop:
             return Response({"detail": "Faqat do'kon egasi sozlamalarni o'zgartira oladi."}, status=403)
-        allowed_fields = {"name", "phone", "address", "sms_enabled", "allow_negative_stock", "receipt_footer", "work_start_time", "work_end_time"}
+        allowed_fields = {
+            "name",
+            "phone",
+            "address",
+            "usd_rate",
+            "sms_enabled",
+            "allow_negative_stock",
+            "receipt_footer",
+            "work_start_time",
+            "work_end_time",
+        }
         data = {k: v for k, v in request.data.items() if k in allowed_fields}
+        old_rate = request.user.shop.usd_rate
         serializer = ShopSerializer(request.user.shop, data=data, partial=True)
         serializer.is_valid(raise_exception=True)
-        serializer.save()
-        return Response(serializer.data)
+        shop = serializer.save()
+        updated_usd_products = 0
+        if "usd_rate" in data and shop.usd_rate != old_rate:
+            from apps.inventory.services import reprice_usd_products
+
+            updated_usd_products = reprice_usd_products(shop=shop, user=request.user)
+        resp = dict(serializer.data)
+        resp["updated_usd_products"] = updated_usd_products
+        return Response(resp)
 
 
 class SubscriptionPaymentViewSet(viewsets.ModelViewSet):

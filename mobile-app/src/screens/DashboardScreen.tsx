@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Banknote, BarChart3, CalendarClock, ChevronRight, CreditCard, HandCoins, PackagePlus, Plus, ShoppingCart, Users, Wallet } from "lucide-react";
+import { AlertTriangle, Banknote, BarChart3, CalendarClock, ChevronRight, CreditCard, FileText, HandCoins, PackagePlus, Plus, ShoppingCart, Users, Wallet } from "lucide-react";
 import { db, type LocalSale } from "../lib/db";
-import { can, type AuthUser } from "../lib/sync";
+import { can, getShopMeta, type AuthUser } from "../lib/sync";
 import { addDays, formatUZS, localDate, localTime } from "../lib/util";
 import { useGsapStagger } from "../lib/motion";
 import { Avatar, Btn, cardCls, Empty } from "../components/ui";
@@ -58,10 +58,12 @@ export default function DashboardScreen({ user, onOpen, onTabChange, refreshTick
 
   const max = Math.max(1, ...week.map((d) => d.total));
   const seesDebts = can(user, "can_manage_nasiya");
+  const usdRate = Number(getShopMeta()?.usd_rate || 0);
   const actions = [
+    { label: "Smeta / Bron", icon: FileText, tone: "bg-indigo-100 text-indigo-800", run: () => onOpen("quotes"), show: can(user, "can_sell") },
     { label: "Kirim", icon: PackagePlus, tone: "bg-sky-100 text-sky-800", run: () => onTabChange("inventory"), show: can(user, "can_stock_in") },
-    { label: "Xarajat", icon: Banknote, tone: "bg-rose-100 text-rose-800", run: () => onOpen("cash"), show: can(user, "can_manage_expenses") },
     { label: "Nasiya", icon: HandCoins, tone: "bg-amber-100 text-amber-800", run: () => onTabChange("nasiya"), show: seesDebts },
+    { label: "Xarajat", icon: Banknote, tone: "bg-rose-100 text-rose-800", run: () => onOpen("cash"), show: can(user, "can_manage_expenses") },
     { label: "Xodimlar", icon: Users, tone: "bg-violet-100 text-violet-800", run: () => onOpen("staff"), show: user.role === "SHOP_OWNER" },
     { label: "Hisobot", icon: BarChart3, tone: "bg-teal-100 text-teal-800", run: () => onOpen("reports"), show: can(user, "can_view_reports") },
   ]
@@ -83,12 +85,23 @@ export default function DashboardScreen({ user, onOpen, onTabChange, refreshTick
   };
 
   return (
-    <div ref={ref} className="p-4 pt-1 pb-32 lg:pb-8 grid gap-4 lg:grid-cols-[minmax(0,1fr)_400px] items-start">
+    <div ref={ref} className="p-4 pt-1 pb-32 lg:pb-8 grid gap-4 xl:grid-cols-[minmax(0,1fr)_400px] items-start">
       <div className="space-y-4 min-w-0">
         <section className="gsap-item hero p-5 lg:p-7">
-          <div className="flex justify-between text-xs text-brand-100">
+          <div className="flex justify-between items-center text-xs text-brand-100 gap-2">
             <span>{user.role === "EMPLOYEE" && !can(user, "can_view_reports") ? "Mening bugungi savdom" : "Bugungi savdo"}</span>
-            <span>{data.count} ta chek</span>
+            <span className="flex items-center gap-2">
+              {usdRate > 0 && (
+                <button
+                  type="button"
+                  onClick={() => user.role === "SHOP_OWNER" && onOpen("settings")}
+                  className="px-2 py-0.5 rounded-full bg-white/15 text-white font-semibold"
+                >
+                  1$ = {Math.round(usdRate).toLocaleString("ru-RU")}
+                </button>
+              )}
+              <span>{data.count} ta chek</span>
+            </span>
           </div>
           <div className="text-[34px] leading-tight lg:text-5xl font-bold tracking-tight mt-1">{formatUZS(data.today)}</div>
           <div className="grid grid-cols-3 gap-2 mt-5">

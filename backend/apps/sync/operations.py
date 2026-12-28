@@ -11,11 +11,11 @@ from apps.common.utils import MONEY, QTY, normalize_phone, parse_client_datetime
 from apps.hr.models import Attendance
 from apps.hr.views import calc_late_minutes, calc_worked_hours, is_late
 from apps.inventory.models import Category, Product, Supplier, Unit
-from apps.inventory.services import create_product, create_stock_in, log_price_change
+from apps.inventory.services import apply_usd_pricing, create_product, create_stock_in, log_price_change
 from apps.nasiya.models import Debt
 from apps.nasiya.services import apply_debt_payment
 from apps.sales.models import CashShift, Customer
-from apps.sales.services import close_shift, create_expense, create_manual_cash, create_sale, open_shift
+from apps.sales.services import close_shift, create_expense, create_manual_cash, create_quote, create_sale, open_shift
 
 
 def parse_uuid(value) -> uuid.UUID | None:
@@ -107,6 +107,26 @@ def product_upsert(shop, user, op_uuid, p):
     if "wholesale_price" in p:
         raw = p["wholesale_price"]
         fields["wholesale_price"] = None if raw in (None, "") else to_decimal(raw, "Ulgurji narx", minimum=0, quant=MONEY)
+    if p.get("price_currency") in ("UZS", "USD"):
+        fields["price_currency"] = p["price_currency"]
+    for key, label in (("cost_price_usd", "Kelish narxi ($)"), ("sell_price_usd", "Sotish narxi ($)"), ("wholesale_price_usd", "Ulgurji narx ($)")):
+        if key in p:
+            raw = p[key]
+            fields[key] = None if raw in (None, "") else to_decimal(raw, label, minimum=0)
+    if product and not user_can(user, "can_view_cost_price"):
+        fields.pop("cost_price_usd", None)
+    eff_curr = fields.get("price_currency", product.price_currency if product else "UZS")
+    if eff_curr == "USD":
+        merged_usd = {
+            "price_currency": "USD",
+            "cost_price_usd": fields.get("cost_price_usd", product.cost_price_usd if product else None),
+            "sell_price_usd": fields.get("sell_price_usd", product.sell_price_usd if product else None),
+            "wholesale_price_usd": fields.get("wholesale_price_usd", product.wholesale_price_usd if product else None),
+        }
+        apply_usd_pricing(shop, merged_usd)
+        for k in ("cost_price", "sell_price", "wholesale_price"):
+            if k in merged_usd:
+                fields[k] = merged_usd[k]
     if p.get("min_stock") is not None:
         fields["min_stock"] = to_decimal(p["min_stock"], "Minimal qoldiq", minimum=0, quant=QTY)
     if "warehouse_location" in p:
@@ -238,6 +258,22 @@ def shift_close(shop, user, op_uuid, p):
     return close_shift(shift=shift, user=user, counted_cash=p.get("counted_cash"), note=p.get("note", ""), closed_at=p.get("closed_at")).id
 
 
+def quote_create(shop, user, op_uuid, p):
+    return create_quote(
+        shop=shop,
+        user=user,
+        client_uuid=op_uuid,
+        items=_resolve_items(shop, p.get("items"), "unit_price"),
+        is_reserved=bool(p.get("is_reserved", False)),
+        discount_amount=p.get("discount_amount", 0),
+        customer=resolve(Customer, shop, p.get("customer_id"), p.get("customer_uuid")),
+        customer_name=p.get("customer_name", ""),
+        customer_phone=p.get("customer_phone", ""),
+        valid_until=parse_date(p["valid_until"]) if p.get("valid_until") else None,
+        note=p.get("note", ""),
+    ).id
+
+
 # amal turi -> (kerakli ruxsat, bajaruvchi). None - do'konning har bir faol a'zosi.
 OPERATIONS = {
     "category_upsert": ("can_manage_products", category_upsert),
@@ -246,6 +282,7 @@ OPERATIONS = {
     "product_upsert": ("can_manage_products", product_upsert),
     "stock_in_create": ("can_stock_in", stock_in_create),
     "sale_create": ("can_sell", sale_create),
+    "quote_create": ("can_sell", quote_create),
     "debt_payment_create": ("can_manage_nasiya", debt_payment_create),
     "expense_create": ("can_manage_expenses", expense_create),
     "cashbox_manual_create": ("can_manage_expenses", cashbox_manual_create),

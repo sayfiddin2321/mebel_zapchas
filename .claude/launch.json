@@ -4,8 +4,24 @@
     {
       "name": "mobile-app",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["--prefix", "mobile-app", "run", "dev"],
+      "runtimeArgs": [
+        "--prefix",
+        "mobile-app",
+        "run",
+        "dev"
+      ],
       "port": 5173
+    },
+    {
+      "name": "superadmin",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "superadmin",
+        "run",
+        "dev"
+      ],
+      "port": 3000
     }
   ]
 }

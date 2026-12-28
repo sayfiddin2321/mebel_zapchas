@@ -26,6 +26,7 @@ export interface ShopMeta {
   name: string;
   phone: string;
   address: string;
+  usd_rate?: number;
   sms_balance: number;
   sms_enabled: boolean;
   allow_negative_stock: boolean;
@@ -272,9 +273,13 @@ async function applyPull(pull: Row, reset: boolean): Promise<boolean> {
       category_id: p.category,
       base_unit_id: p.base_unit,
       base_unit_name: p.base_unit_name || "dona",
+      price_currency: p.price_currency === "USD" ? "USD" : "UZS",
       cost_price: numOrNull(p.cost_price),
       sell_price: num(p.sell_price),
       wholesale_price: numOrNull(p.wholesale_price),
+      cost_price_usd: numOrNull(p.cost_price_usd),
+      sell_price_usd: numOrNull(p.sell_price_usd),
+      wholesale_price_usd: numOrNull(p.wholesale_price_usd),
       stock_qty: num(p.stock_qty) + (stock[p.client_uuid] || 0),
       min_stock: num(p.min_stock),
       warehouse_location: p.warehouse_location || "",
@@ -336,6 +341,31 @@ async function applyPull(pull: Row, reset: boolean): Promise<boolean> {
       opening_cash: num(s.opening_cash), closed_at: s.closed_at, expected_cash: numOrNull(s.expected_cash),
       counted_cash: numOrNull(s.counted_cash), difference: numOrNull(s.difference), synced: 1,
     }));
+    await save("quotes", db.quotes, (q) => ({
+      client_uuid: q.client_uuid,
+      id: q.id,
+      customer_name: q.customer_name || "",
+      customer_phone: q.customer_phone || "",
+      status: q.status || "OPEN",
+      is_reserved: Boolean(q.is_reserved),
+      valid_until: q.valid_until || "",
+      total_amount: num(q.total_amount),
+      discount_amount: num(q.discount_amount),
+      note: q.note || "",
+      created_by_name: q.created_by_name || "",
+      items: ((q.items || []) as Row[]).map((i) => ({
+        id: i.id,
+        product_id: i.product,
+        product_name: i.product_name,
+        warehouse_location: i.warehouse_location || "",
+        unit_name: i.unit_name,
+        quantity: num(i.quantity),
+        unit_price: num(i.unit_price),
+        subtotal: num(i.subtotal),
+      })),
+      created_at: q.created_at,
+      synced: 1,
+    }));
 
     for (const [name, uuids] of Object.entries((pull.deleted_uuids || {}) as Record<string, string[]>)) {
       const table = DATA_TABLES.find((t) => t.name === name);
@@ -348,13 +378,14 @@ async function applyPull(pull: Row, reset: boolean): Promise<boolean> {
 
 /** Server rad etgan amalni navbatdan olib tashlaydi va mahalliy ta'sirini to'liq sinxron bilan bekor qiladi. */
 export async function discardOp(op: SyncQueueOp) {
-  await db.transaction("rw", [db.sync_queue, db.sales, db.debts, db.expenses, db.products, db.shifts], async () => {
+  await db.transaction("rw", [db.sync_queue, db.sales, db.debts, db.expenses, db.products, db.shifts, db.quotes], async () => {
     await db.sync_queue.delete(op.id!);
     if (op.op_type === "sale_create") {
       await db.sales.delete(op.client_uuid);
       const debtUuid = op.payload.debt_client_uuid as string | null;
       if (debtUuid) await db.debts.delete(debtUuid);
     }
+    if (op.op_type === "quote_create") await db.quotes.delete(op.client_uuid);
     if (op.op_type === "expense_create") await db.expenses.delete(op.client_uuid);
     if (op.op_type === "shift_open") await db.shifts.delete(op.client_uuid);
     if (op.op_type === "product_upsert") await db.products.delete(op.client_uuid);

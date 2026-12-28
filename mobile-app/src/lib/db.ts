@@ -38,9 +38,13 @@ export interface LocalProduct {
   category_id?: number | null;
   base_unit_id?: number;
   base_unit_name: string;
+  price_currency?: "UZS" | "USD";
   cost_price: number | null;
   sell_price: number;
   wholesale_price?: number | null;
+  cost_price_usd?: number | null;
+  sell_price_usd?: number | null;
+  wholesale_price_usd?: number | null;
   stock_qty: number;
   min_stock: number;
   warehouse_location: string;
@@ -154,6 +158,34 @@ export interface LocalShift {
   synced: number;
 }
 
+export interface LocalQuoteItem {
+  id?: number;
+  product_id?: number;
+  product_name: string;
+  warehouse_location?: string;
+  unit_name: string;
+  quantity: number;
+  unit_price: number;
+  subtotal: number;
+}
+
+export interface LocalQuote {
+  client_uuid: string;
+  id?: number;
+  customer_name: string;
+  customer_phone: string;
+  status: "OPEN" | "RESERVED" | "CONVERTED" | "CANCELLED";
+  is_reserved: boolean;
+  valid_until: string;
+  total_amount: number;
+  discount_amount: number;
+  note: string;
+  created_by_name?: string;
+  items: LocalQuoteItem[];
+  created_at: string;
+  synced: number;
+}
+
 export interface SyncQueueOp {
   id?: number;
   client_uuid: string;
@@ -179,6 +211,7 @@ class MebelPOSDatabase extends Dexie {
   expenses!: Table<LocalExpense, string>;
   attendance!: Table<LocalAttendance, string>;
   shifts!: Table<LocalShift, string>;
+  quotes!: Table<LocalQuote, string>;
   sync_queue!: Table<SyncQueueOp, number>;
 
   constructor() {
@@ -211,13 +244,19 @@ class MebelPOSDatabase extends Dexie {
       });
     // Nasiyaga manzil va chek bog'lanishi qo'shildi: bir marta to'liq qayta yuklanadi
     this.version(3).upgrade(() => localStorage.removeItem("mebelpos_sync_version"));
+    // USD valyuta va Smeta / Zakaz (Bron) jadvali qo'shildi
+    this.version(4)
+      .stores({
+        quotes: "client_uuid, id, status, valid_until, created_at",
+      })
+      .upgrade(() => localStorage.removeItem("mebelpos_sync_version"));
   }
 }
 
 export const db = new MebelPOSDatabase();
 
 export const DATA_TABLES = [
-  db.units, db.categories, db.suppliers, db.products, db.customers, db.sales, db.debts, db.expenses, db.attendance, db.shifts,
+  db.units, db.categories, db.suppliers, db.products, db.customers, db.sales, db.debts, db.expenses, db.attendance, db.shifts, db.quotes,
 ];
 
 export function makeUuid(): string {

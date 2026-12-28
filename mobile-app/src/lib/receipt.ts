@@ -1,4 +1,4 @@
-import type { LocalDebt, LocalSale } from "./db";
+import type { LocalDebt, LocalQuote, LocalSale } from "./db";
 import { getShopMeta } from "./sync";
 import { localDateTime } from "./util";
 
@@ -89,4 +89,49 @@ export function printViaRawBT(sale: LocalSale, debt?: LocalDebt | null) {
   const INIT = "\x1b@";
   const FEED_AND_CUT = "\n\n\n\x1dV\x42\x00";
   window.location.href = `rawbt:base64,${btoa(INIT + toAscii(receiptText(sale, debt)) + FEED_AND_CUT)}`;
+}
+
+/** Smeta / Zakaz (Bron) matni — Telegram va WhatsApp uchun chiroyli formatda */
+export function quoteText(quote: LocalQuote): string {
+  const shop = getShopMeta();
+  const net = Math.max(0, quote.total_amount - quote.discount_amount);
+  const usdRate = Number(shop?.usd_rate || 0);
+  const lines: string[] = [
+    `📋 ${quote.is_reserved ? "ZAKAZ (BRON)" : "SMETA / HISOB-KITOB"} #${quote.id ?? quote.client_uuid.slice(0, 6).toUpperCase()}`,
+    `🏪 ${shop?.name || "MebelPOS"}`,
+  ];
+  if (shop?.phone) lines.push(`📞 ${shop.phone}`);
+  if (shop?.address) lines.push(`📍 ${shop.address}`);
+  lines.push("--------------------------------");
+  if (quote.customer_name) lines.push(`👤 Mijoz: ${quote.customer_name}${quote.customer_phone ? ` (${quote.customer_phone})` : ""}`);
+  if (quote.valid_until) lines.push(`📅 Amal qilish muddati: ${quote.valid_until.split("-").reverse().join(".")}`);
+  lines.push("--------------------------------");
+  quote.items.forEach((it, idx) => {
+    const loc = it.warehouse_location ? ` [${it.warehouse_location}]` : "";
+    lines.push(`${idx + 1}. ${it.product_name}${loc}`);
+    lines.push(`   ${it.quantity} ${it.unit_name} × ${money(it.unit_price)} = ${money(it.subtotal)} so'm`);
+  });
+  lines.push("--------------------------------");
+  if (quote.discount_amount > 0) {
+    lines.push(`Summa: ${money(quote.total_amount)} so'm`);
+    lines.push(`Chegirma: -${money(quote.discount_amount)} so'm`);
+  }
+  lines.push(`💰 JAMI: ${money(net)} so'm`);
+  if (usdRate > 0) {
+    lines.push(`💵 Taxminan: $${(net / usdRate).toFixed(2)} (kurs: ${money(usdRate)})`);
+  }
+  if (quote.note) lines.push(`📝 Izoh: ${quote.note}`);
+  if (shop?.receipt_footer) lines.push("", shop.receipt_footer);
+  return lines.join("\n");
+}
+
+export function openTelegramShare(text: string) {
+  const url = `https://t.me/share/url?url=${encodeURIComponent(" ")}&text=${encodeURIComponent(text)}`;
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+export function openWhatsAppShare(text: string, phone?: string) {
+  const digits = (phone || "").replace(/\D/g, "");
+  const base = digits.length >= 9 ? `https://wa.me/${digits}` : "https://wa.me/";
+  window.open(`${base}?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
 }

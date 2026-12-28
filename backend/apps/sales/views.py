@@ -5,20 +5,32 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
+from django.utils.dateparse import parse_date
+
 from apps.audit.models import log_audit
 from apps.common.exceptions import BusinessError
 from apps.common.mixins import TenantModelViewSet
 from apps.common.permissions import IsActiveShopMember, make_employee_permission, user_can
-from apps.sales.models import CashboxTransaction, CashShift, Customer, Expense, Sale
+from apps.sales.models import CashboxTransaction, CashShift, Customer, Expense, Quote, Sale
 from apps.sales.serializers import (
     CashboxTransactionSerializer,
     CashShiftSerializer,
     CustomerSerializer,
     ExpenseSerializer,
+    QuoteSerializer,
     SaleReturnSerializer,
     SaleSerializer,
 )
-from apps.sales.services import close_shift, create_manual_cash, create_return, open_shift, reverse_cash, shift_cash_totals
+from apps.sales.services import (
+    cancel_quote,
+    close_shift,
+    convert_quote_to_sale,
+    create_manual_cash,
+    create_return,
+    open_shift,
+    reverse_cash,
+    shift_cash_totals,
+)
 
 
 class CustomerViewSet(TenantModelViewSet):
@@ -165,3 +177,39 @@ class CashShiftViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewset
         if request.user.role == "EMPLOYEE" and not shift.closed_at:
             raise PermissionDenied("Kutilgan summa smena yopilgandan keyin ko'rinadi.")
         return Response({k: float(v) for k, v in shift_cash_totals(shift).items()})
+
+
+class QuoteViewSet(TenantModelViewSet):
+    http_method_names = ["get", "post", "head", "options"]
+    queryset = Quote.objects.select_related("customer", "created_by", "converted_sale").prefetch_related("items__product", "items__unit")
+    serializer_class = QuoteSerializer
+    permission_classes = [make_employee_permission("can_sell")]
+    filterset_fields = ["status", "is_reserved", "customer"]
+    search_fields = ["customer_name", "customer_phone", "note"]
+
+    @action(detail=True, methods=["post"], url_path="cancel")
+    def cancel(self, request, pk=None):
+        quote = cancel_quote(quote=self.get_object(), user=request.user)
+        return Response(QuoteSerializer(quote).data)
+
+    @action(detail=True, methods=["post"], url_path="convert")
+    def convert(self, request, pk=None):
+        raw_due = request.data.get("due_date")
+        due_date = parse_date(raw_due) if raw_due else None
+        sale = convert_quote_to_sale(
+            quote=self.get_object(),
+            user=request.user,
+            payment_type=request.data.get("payment_type", "CASH"),
+            paid_amount=request.data.get("paid_amount", 0),
+            payments=request.data.get("payments"),
+            due_date=due_date,
+            note=request.data.get("note", ""),
+            customer_address=request.data.get("customer_address", ""),
+        )
+        return Response(
+            {
+                "sale": SaleSerializer(sale).data,
+                "quote": QuoteSerializer(self.get_queryset().get(pk=pk)).data,
+            },
+            status=status.HTTP_201_CREATED,
+        )

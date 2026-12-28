@@ -3,8 +3,8 @@ from rest_framework import serializers
 
 from apps.common.utils import normalize_phone
 from apps.inventory.models import Product, Unit
-from apps.sales.models import CashboxTransaction, CashShift, Customer, Expense, Sale, SaleItem, SaleReturn
-from apps.sales.services import create_expense, create_sale
+from apps.sales.models import CashboxTransaction, CashShift, Customer, Expense, Quote, QuoteItem, Sale, SaleItem, SaleReturn
+from apps.sales.services import create_expense, create_quote, create_sale
 
 
 class CustomerSerializer(serializers.ModelSerializer):
@@ -195,3 +195,68 @@ class CashboxTransactionSerializer(serializers.ModelSerializer):
             "occurred_at",
             "created_at",
         ]
+
+
+class QuoteItemSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    warehouse_location = serializers.CharField(source="product.warehouse_location", read_only=True, default="")
+    unit_name = serializers.CharField(source="unit.short_name", read_only=True)
+
+    class Meta:
+        model = QuoteItem
+        fields = [
+            "id",
+            "product",
+            "product_name",
+            "warehouse_location",
+            "unit",
+            "unit_name",
+            "quantity",
+            "base_quantity",
+            "unit_price",
+            "subtotal",
+        ]
+
+
+class QuoteSerializer(serializers.ModelSerializer):
+    created_by_name = serializers.CharField(source="created_by.full_name", read_only=True, default="")
+    items = QuoteItemSerializer(many=True, read_only=True)
+    items_input = SaleItemInputSerializer(many=True, write_only=True)
+
+    class Meta:
+        model = Quote
+        fields = [
+            "id",
+            "client_uuid",
+            "customer",
+            "customer_name",
+            "customer_phone",
+            "status",
+            "is_reserved",
+            "valid_until",
+            "total_amount",
+            "discount_amount",
+            "note",
+            "converted_sale",
+            "created_by_name",
+            "items",
+            "items_input",
+            "created_at",
+        ]
+        read_only_fields = ["status", "total_amount", "converted_sale"]
+
+    def create(self, validated_data):
+        items = validated_data.pop("items_input", [])
+        return create_quote(
+            shop=validated_data.get("shop") or self.context["request"].user.shop,
+            user=self.context["request"].user,
+            items=items,
+            is_reserved=validated_data.get("is_reserved", False),
+            discount_amount=validated_data.get("discount_amount", 0),
+            customer=validated_data.get("customer"),
+            customer_name=validated_data.get("customer_name", ""),
+            customer_phone=validated_data.get("customer_phone", ""),
+            valid_until=validated_data.get("valid_until"),
+            note=validated_data.get("note", ""),
+            client_uuid=validated_data.get("client_uuid"),
+        )

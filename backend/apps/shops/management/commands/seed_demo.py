@@ -152,6 +152,25 @@ class Command(BaseCommand):
                 "warehouse_location": "2-qator",
             },
         )
+        Product.objects.get_or_create(
+            shop=shop1,
+            barcode="478001000004",
+            defaults={
+                "name": "Blum Petlya Clip-Top (Avstriya)",
+                "category": cat_petlya,
+                "base_unit": units_map["dona"],
+                "price_currency": "USD",
+                "cost_price_usd": Decimal("1.40"),
+                "sell_price_usd": Decimal("2.10"),
+                "wholesale_price_usd": Decimal("1.85"),
+                "cost_price": Decimal("18060"),
+                "sell_price": Decimal("27090"),
+                "wholesale_price": Decimal("23865"),
+                "stock_qty": Decimal("200"),
+                "min_stock": Decimal("30"),
+                "warehouse_location": "A-02",
+            },
+        )
 
         for product in Product.objects.filter(shop=shop1, stock_movements__isnull=True):
             StockMovement.objects.create(

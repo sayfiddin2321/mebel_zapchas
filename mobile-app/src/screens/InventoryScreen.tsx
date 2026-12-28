@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownToLine, FileUp, MapPin, PackagePlus, Pencil, ScanLine, Trash2 } from "lucide-react";
 import { db, enqueueOp, makeUuid, type LocalCategory, type LocalProduct, type LocalSupplier, type LocalUnit } from "../lib/db";
 import { api, apiRaw } from "../lib/api";
-import { can, type AuthUser } from "../lib/sync";
+import { can, getShopMeta, type AuthUser } from "../lib/sync";
 import { saveBlob } from "../lib/files";
 import { formatUZS, parseNum, round2, round3 } from "../lib/util";
 import { ask, Btn, cardCls, Chip, confirmAsk, Empty, Field, inputCls, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
@@ -112,7 +112,17 @@ export default function InventoryScreen({ user, onDataChanged, refreshTick }: Pr
               <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
                 <div className="text-xs text-slate-500">
                   Sotish: <b className="text-slate-900">{formatUZS(p.sell_price)}</b>
-                  {canCost && p.cost_price !== null && <div>Kelish: {formatUZS(p.cost_price)}</div>}
+                  {p.price_currency === "USD" && p.sell_price_usd != null && (
+                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold text-[11px]">
+                      ${p.sell_price_usd}
+                    </span>
+                  )}
+                  {canCost && p.cost_price !== null && (
+                    <div>
+                      Kelish: {formatUZS(p.cost_price)}
+                      {p.price_currency === "USD" && p.cost_price_usd != null ? ` ($${p.cost_price_usd})` : ""}
+                    </div>
+                  )}
                 </div>
                 <div className="flex gap-1.5 shrink-0">
                   {canManage && (
@@ -152,20 +162,51 @@ interface ProductSheetProps {
 }
 
 function ProductSheet({ product, units, categories, canCost, onClose, onDone }: ProductSheetProps) {
+  const usdRate = Number(getShopMeta()?.usd_rate || 12900);
+  const initialCurrency = product?.price_currency === "USD" ? "USD" : "UZS";
   const [form, setForm] = useState({
     name: product?.name ?? "",
     barcode: product?.barcode ?? "",
     warehouse_location: product?.warehouse_location ?? "",
     unit: product?.base_unit_name ?? "dona",
     category: product?.category_id ? String(product.category_id) : "",
-    cost_price: product?.cost_price != null ? String(product.cost_price) : "",
-    sell_price: product ? String(product.sell_price) : "",
-    wholesale_price: product?.wholesale_price != null ? String(product.wholesale_price) : "",
+    price_currency: initialCurrency as "UZS" | "USD",
+    cost_price:
+      initialCurrency === "USD"
+        ? product?.cost_price_usd != null
+          ? String(product.cost_price_usd)
+          : ""
+        : product?.cost_price != null
+        ? String(product.cost_price)
+        : "",
+    sell_price:
+      initialCurrency === "USD"
+        ? product?.sell_price_usd != null
+          ? String(product.sell_price_usd)
+          : ""
+        : product
+        ? String(product.sell_price)
+        : "",
+    wholesale_price:
+      initialCurrency === "USD"
+        ? product?.wholesale_price_usd != null
+          ? String(product.wholesale_price_usd)
+          : ""
+        : product?.wholesale_price != null
+        ? String(product.wholesale_price)
+        : "",
     stock_qty: "",
     min_stock: String(product?.min_stock ?? 5),
   });
   const [scanning, setScanning] = useState(false);
   const { busy, run } = useBusy();
+  const isUsd = form.price_currency === "USD";
+  /** Valyuta almashganda kiritilgan narxlar kurs bo'yicha o'giriladi */
+  const switchCurrency = (to: "UZS" | "USD") => {
+    if (to === form.price_currency) return;
+    const conv = (v: string) => (v.trim() ? String(round2(to === "USD" ? parseNum(v) / usdRate : parseNum(v) * usdRate)) : "");
+    setForm({ ...form, price_currency: to, cost_price: conv(form.cost_price), sell_price: conv(form.sell_price), wholesale_price: conv(form.wholesale_price) });
+  };
   const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value });
 
   async function pickCategory(value: string) {
@@ -184,8 +225,33 @@ function ProductSheet({ product, units, categories, canCost, onClose, onDone }: 
     run(async () => {
       const name = form.name.trim();
       if (!name) throw new Error("Mahsulot nomini kiriting");
-      if (parseNum(form.sell_price) <= 0) throw new Error("Sotish narxini kiriting");
-      const wholesale = form.wholesale_price.trim() ? parseNum(form.wholesale_price) : null;
+      const sellRaw = parseNum(form.sell_price);
+      if (sellRaw <= 0) throw new Error("Sotish narxini kiriting");
+      const costRaw = parseNum(form.cost_price);
+      const wholesaleRaw = form.wholesale_price.trim() ? parseNum(form.wholesale_price) : null;
+
+      const sellUzs = isUsd ? round2(sellRaw * usdRate) : sellRaw;
+      const costUzs = isUsd ? round2(costRaw * usdRate) : costRaw;
+      const wholesaleUzs = wholesaleRaw !== null ? (isUsd ? round2(wholesaleRaw * usdRate) : wholesaleRaw) : null;
+
+      const currencyFields = isUsd
+        ? {
+            price_currency: "USD" as const,
+            sell_price: sellUzs,
+            sell_price_usd: sellRaw,
+            wholesale_price: wholesaleUzs,
+            wholesale_price_usd: wholesaleRaw,
+            ...(canCost || !product ? { cost_price: costUzs, cost_price_usd: costRaw } : {}),
+          }
+        : {
+            price_currency: "UZS" as const,
+            sell_price: sellUzs,
+            sell_price_usd: null,
+            wholesale_price: wholesaleUzs,
+            wholesale_price_usd: null,
+            ...(canCost || !product ? { cost_price: costUzs, cost_price_usd: null } : {}),
+          };
+
       if (product) {
         if (!product.id) throw new Error("Mahsulot hali sinxronlanmagan. Internetga ulaning.");
         await api(`/inventory/products/${product.id}/`, "PATCH", {
@@ -193,10 +259,8 @@ function ProductSheet({ product, units, categories, canCost, onClose, onDone }: 
           barcode: form.barcode.trim(),
           warehouse_location: form.warehouse_location.trim(),
           category: form.category ? Number(form.category) : null,
-          sell_price: parseNum(form.sell_price),
-          wholesale_price: wholesale,
           min_stock: parseNum(form.min_stock),
-          ...(canCost ? { cost_price: parseNum(form.cost_price) } : {}),
+          ...currencyFields,
         });
       } else {
         const unit = units.find((u) => u.short_name === form.unit);
@@ -208,9 +272,13 @@ function ProductSheet({ product, units, categories, canCost, onClose, onDone }: 
           category_id: form.category ? Number(form.category) : null,
           base_unit_id: unit?.id,
           base_unit_name: form.unit,
-          cost_price: parseNum(form.cost_price),
-          sell_price: parseNum(form.sell_price),
-          wholesale_price: wholesale,
+          price_currency: form.price_currency,
+          cost_price: costUzs,
+          sell_price: sellUzs,
+          wholesale_price: wholesaleUzs,
+          cost_price_usd: isUsd ? costRaw : null,
+          sell_price_usd: isUsd ? sellRaw : null,
+          wholesale_price_usd: isUsd ? wholesaleRaw : null,
           stock_qty: parseNum(form.stock_qty),
           min_stock: parseNum(form.min_stock),
           warehouse_location: form.warehouse_location.trim(),
@@ -222,8 +290,7 @@ function ProductSheet({ product, units, categories, canCost, onClose, onDone }: 
           await db.products.add(row);
           await enqueueOp(uuid, "product_upsert", {
             name, barcode: row.barcode, category_id: row.category_id, base_unit_id: unit?.id, base_unit_uuid: unit?.client_uuid,
-            cost_price: row.cost_price, sell_price: row.sell_price, wholesale_price: wholesale, initial_stock_qty: row.stock_qty,
-            min_stock: row.min_stock, warehouse_location: row.warehouse_location,
+            ...currencyFields, initial_stock_qty: row.stock_qty, min_stock: row.min_stock, warehouse_location: row.warehouse_location,
           });
         });
       }
@@ -298,14 +365,35 @@ function ProductSheet({ product, units, categories, canCost, onClose, onDone }: 
           </select>
         </Field>
         {(canCost || !product) && (
-          <Field label="Kelish narxi">
+          <div className="col-span-2 flex items-center justify-between gap-2 pt-1">
+            <span className="text-xs font-semibold text-slate-600">Narx valyutasi:</span>
+            <div className="flex gap-1.5">
+              <Chip active={!isUsd} onClick={() => switchCurrency("UZS")}>
+                So&apos;m (UZS)
+              </Chip>
+              <Chip active={isUsd} onClick={() => switchCurrency("USD")}>
+                Dollar ($)
+              </Chip>
+            </div>
+          </div>
+        )}
+        {isUsd && (
+          <div className="col-span-2 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+            Kurs: <b>1 $ = {formatUZS(usdRate)}</b>
+            {parseNum(form.sell_price) > 0 && (
+              <span> · Sotish: <b>{formatUZS(parseNum(form.sell_price) * usdRate)}</b></span>
+            )}
+          </div>
+        )}
+        {(canCost || !product) && (
+          <Field label={isUsd ? "Kelish narxi ($)" : "Kelish narxi (so'm)"}>
             <NumInput value={form.cost_price} onChange={set("cost_price")} />
           </Field>
         )}
-        <Field label="Sotish narxi">
+        <Field label={isUsd ? "Sotish narxi ($)" : "Sotish narxi (so'm)"}>
           <NumInput value={form.sell_price} onChange={set("sell_price")} />
         </Field>
-        <Field label="Ulgurji narx (ixtiyoriy)">
+        <Field label={isUsd ? "Ulgurji narx ($, ixtiyoriy)" : "Ulgurji narx (ixtiyoriy)"}>
           <NumInput value={form.wholesale_price} onChange={set("wholesale_price")} />
         </Field>
         <Field label="Minimal qoldiq">
