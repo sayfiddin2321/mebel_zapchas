@@ -373,7 +373,7 @@ export function ReportsScreen({ onBack, refreshTick }: PageProps) {
               {line("Sof foyda", data.net_profit, true)}
             </div>
             <div className={`${cardCls} space-y-1.5`}>
-              <div className="text-sm font-bold mb-2">Kunlar bo&apos;yicha savdo</div>
+              <div className="text-sm font-bold mb-2">Kunlar bo&apos;yicha savdo (qaytarishdan oldin)</div>
               {data.daily.length === 0 && <div className="text-sm text-slate-400">Savdo yo&apos;q</div>}
               {data.daily.map((d) => (
                 <div key={d.date} className="flex items-center gap-2 text-xs">
@@ -390,7 +390,7 @@ export function ReportsScreen({ onBack, refreshTick }: PageProps) {
               ))}
             </div>
             <div className={`${cardCls} space-y-2`}>
-              <div className="text-sm font-bold">Sotuvchilar</div>
+              <div className="text-sm font-bold">Sotuvchilar (qaytarishdan oldin)</div>
               {data.sellers.map((s) => <div key={s.name} className="flex justify-between text-xs"><span>{s.name} · {s.count} chek</span><b>{formatUZS(s.total)}</b></div>)}
               <div className="text-sm font-bold pt-3">60 kundan beri sotilmagan tovarlar</div>
               {data.dead_stock.length === 0 && <div className="text-xs text-slate-400">Yo&apos;q</div>}

@@ -252,6 +252,13 @@ class DebtTests(BaseCase):
         r = self.o.post(f"/api/v1/nasiya/debts/{debt.id}/pay/", {"amount": "9000"}, format="json")
         self.assertEqual((r.status_code, self.cash()), (400, 500))
 
+    def test_customer_debt_resynced_after_payment(self):
+        self.nasiya()
+        version = self.o.get("/api/v1/sync/pull/").data["current_sync_version"]
+        self.o.post(f"/api/v1/nasiya/debts/{Debt.objects.get().id}/pay/", {"amount": "500"}, format="json")
+        customers = self.o.get(f"/api/v1/sync/pull/?since_version={version}").data["customers"]
+        self.assertEqual([D(str(c["active_debt"])) for c in customers], [1000])
+
     def test_reschedule_moves_reminders(self):
         self.nasiya()
         debt = Debt.objects.get()

@@ -21,13 +21,16 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-.app-frame {
-  max-width: 480px;
-  margin: 0 auto;
-  min-height: 100dvh;
-  background: #f8fafc;
-  position: relative;
-  box-shadow: 0 0 60px rgba(15, 23, 42, 0.08);
+/* components qatlamida: ekranlar fonni utility klass bilan almashtira oladi */
+@layer components {
+  .app-frame {
+    max-width: 480px;
+    margin: 0 auto;
+    min-height: 100dvh;
+    background: #f8fafc;
+    position: relative;
+    box-shadow: 0 0 60px rgba(15, 23, 42, 0.08);
+  }
 }
 
 .glass-bar {

@@ -33,6 +33,11 @@ class Debt(TenantModel):
     def __str__(self):
         return f"Nasiya #{self.id} - {self.customer.full_name} ({self.remaining_amount})"
 
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        # Mijozning qarzi hisoblanadigan maydon: telefonlar yangisini olishi uchun versiyasini ko'taramiz
+        self.customer.save(update_fields=[])
+
     @property
     def paid_total(self) -> Decimal:
         return self.total_amount - self.returned_amount - self.remaining_amount

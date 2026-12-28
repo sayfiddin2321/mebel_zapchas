@@ -1,5 +1,12 @@
 Write-Host "=== MebelPOS Lokal Ishga Tushirish ===" -ForegroundColor Cyan
 
+$envFile = "$PSScriptRoot\backend\.env"
+if (-not (Test-Path $envFile)) { Copy-Item "$envFile.example" $envFile }
+
+Push-Location "$PSScriptRoot\backend"
+.\.venv\Scripts\python.exe manage.py migrate
+Pop-Location
+
 Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$PSScriptRoot\backend'; .\.venv\Scripts\python.exe manage.py runserver 0.0.0.0:8000"
 Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$PSScriptRoot\superadmin'; npm.cmd run dev"
 Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$PSScriptRoot\mobile-app'; npm.cmd run dev"

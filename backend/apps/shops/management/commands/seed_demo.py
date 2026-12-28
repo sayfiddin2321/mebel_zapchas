@@ -1,11 +1,12 @@
 from datetime import timedelta
 from decimal import Decimal
-from django.core.management.base import BaseCommand
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.hr.models import EmployeeProfile
-from apps.inventory.models import Category, Product, ProductUnitConversion, Supplier, Unit
+from apps.inventory.models import Category, Product, ProductUnitConversion, StockMovement, Supplier, Unit
 from apps.nasiya.services import create_debt_with_sms_schedule
 from apps.sales.models import Customer
 from apps.shops.models import AppRelease, Plan, Shop, SubscriptionPayment
@@ -15,6 +16,8 @@ class Command(BaseCommand):
     help = "Demo ma'lumotlarni yaratadi: Super Admin, tariflar, 2 ta mebel zapchast do'koni, mahsulotlar va nasiya."
 
     def handle(self, *args, **options):
+        if not settings.DEBUG:
+            raise CommandError("Demo loginlarning paroli hammaga ma'lum. Faqat DEBUG=True muhitda ishlating.")
         # 1. Super Admin
         superadmin, _ = User.objects.get_or_create(
             phone="+998900000001",
@@ -149,6 +152,11 @@ class Command(BaseCommand):
                 "warehouse_location": "2-qator",
             },
         )
+
+        for product in Product.objects.filter(shop=shop1, stock_movements__isnull=True):
+            StockMovement.objects.create(
+                shop=shop1, product=product, movement_type="INITIAL", delta_qty_base=product.stock_qty, input_qty=product.stock_qty, note="Demo qoldiq"
+            )
 
         # Sample customer + Nasiya with 5 SMS scheduled
         cust1, _ = Customer.objects.get_or_create(

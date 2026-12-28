@@ -1,4 +1,4 @@
-import { useEffect, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
 import { ArrowLeft, CheckCircle2, Search, TriangleAlert, X } from "lucide-react";
 
 export const inputCls =
@@ -165,14 +165,18 @@ export function Toaster() {
 /** Ikki marta bosishdan himoya: amal tugaguncha tugma bloklanadi. */
 export function useBusy() {
   const [busy, setBusy] = useState(false);
+  // state keyingi renderdagina yangilanadi, shuning uchun tez ketma-ket bosishni ref to'xtatadi
+  const locked = useRef(false);
   async function run(action: () => Promise<void>) {
-    if (busy) return;
+    if (locked.current) return;
+    locked.current = true;
     setBusy(true);
     try {
       await action();
     } catch (err) {
       toastError(err);
     } finally {
+      locked.current = false;
       setBusy(false);
     }
   }

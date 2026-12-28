@@ -6,7 +6,7 @@ import { API_BASE, setAuthSession } from "@/lib/api";
 
 export default function LoginPage() {
   const router = useRouter();
-  const [phone, setPhone] = useState("+998900000001");
+  const [phone, setPhone] = useState("+998");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);

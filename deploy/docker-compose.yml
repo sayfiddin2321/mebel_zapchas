@@ -1,4 +1,18 @@
-version: "3.9"
+# Sozlamalar: deploy/.env (namuna: deploy/.env.example)
+x-backend: &backend
+  build: ../backend
+  image: mebelpos-backend
+  restart: unless-stopped
+  env_file: .env
+  environment: &backend-env
+    DB_ENGINE: postgres
+    DB_HOST: postgres
+    DB_PORT: "5432"
+    DB_NAME: ${DB_NAME:-mebelpos}
+    DB_USER: ${DB_USER:-mebelpos}
+    DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD deploy/.env faylida berilishi shart}
+    SMS_INLINE_DISPATCH: "False"
+    NUM_PROXIES: "1"
 
 services:
   postgres:
@@ -7,56 +21,73 @@ services:
     environment:
       POSTGRES_DB: ${DB_NAME:-mebelpos}
       POSTGRES_USER: ${DB_USER:-mebelpos}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-change_strong_password}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD deploy/.env faylida berilishi shart}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   backend:
-    build: ../backend
-    restart: unless-stopped
-    env_file: ../backend/.env
-    environment:
-      DB_ENGINE: postgres
-      DB_HOST: postgres
-      DB_PORT: 5432
+    <<: *backend
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
     volumes:
-      - media_data:/app/media
-      - static_data:/app/staticfiles
+      # nginx shu papkadan APK va rasmlarni beradi
+      - /var/www/mebelpos/media:/app/media
     ports:
       - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health/', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
 
   sms-worker:
-    build: ../backend
-    restart: unless-stopped
-    env_file: ../backend/.env
-    environment:
-      DB_ENGINE: postgres
-      DB_HOST: postgres
-      DB_PORT: 5432
+    <<: *backend
     depends_on:
-      - postgres
-      - backend
-    # Runs dispatch_due_sms every 5 minutes (300s)
-    command: >
-      sh -c "while true; do
-        python manage.py dispatch_due_sms;
-        sleep 300;
-      done"
+      backend:
+        condition: service_healthy
+    command: ["sh", "-c", "while true; do python manage.py dispatch_due_sms || true; sleep 60; done"]
+
+  # Har kuni zaxira, oxirgi 30 kunlik saqlanadi
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${DB_NAME:-mebelpos}
+      PGUSER: ${DB_USER:-mebelpos}
+      PGPASSWORD: ${DB_PASSWORD:?DB_PASSWORD deploy/.env faylida berilishi shart}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - /var/backups/mebelpos:/backups
+      - ./scripts/backup_loop.sh:/backup_loop.sh:ro
+    command: ["sh", "/backup_loop.sh"]
 
   superadmin:
     build:
       context: ../superadmin
       args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://api.mebelpos.uz/api/v1}
+        NEXT_PUBLIC_API_URL: ${PUBLIC_API_URL:-https://api.mebelpos.uz/api/v1}
     restart: unless-stopped
-    depends_on:
-      - backend
     ports:
       - "127.0.0.1:3000:3000"
 
+  webapp:
+    build:
+      context: ../mobile-app
+      args:
+        VITE_API_URL: ${PUBLIC_API_URL:-https://api.mebelpos.uz/api/v1}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3001:80"
+
 volumes:
   pgdata:
-  media_data:
-  static_data:

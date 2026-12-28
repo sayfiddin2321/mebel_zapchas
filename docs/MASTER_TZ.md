@@ -3,7 +3,7 @@
 
 **Versiya:** 1.0  
 **Tuzilgan sana:** 2026  
-**Arxitektura:** Multi-Tenant SaaS (Django + DRF + PostgreSQL) + Super Admin (Next.js + TypeScript) + Offline-First Mobile App (Flutter + SQLite, Android APK)
+**Arxitektura:** Multi-Tenant SaaS (Django + DRF + PostgreSQL) + Super Admin (Next.js + TypeScript) + Offline-First Mobile App (React + Dexie + Capacitor, Android APK va veb-panel)
 
 ---
 
@@ -29,7 +29,7 @@
 
 ```
 [Super Admin Panel]         [Android APK (Do'kon 1..N)]
-Next.js + TypeScript        Flutter + SQLite (Offline Queue)
+Next.js + TypeScript        React + Dexie (Offline Queue)
         |                               |
         +----------- HTTPS / REST ------+
                          |

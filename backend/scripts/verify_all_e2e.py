@@ -1,10 +1,12 @@
 """
 To'liq jonli HTTP End-to-End tekshiruv skripti.
+Vaqtinchalik alohida bazada ishlaydi: lokal db.sqlite3 ga tegmaydi.
 Barcha 14 ta asosiy modulni haqiqiy Django serverga HTTP so'rovlar orqali test qiladi.
 """
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from datetime import date, timedelta
@@ -28,9 +30,14 @@ def login(phone, password):
 def main():
     py = sys.executable
     backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    env = {**os.environ, "DEBUG": "True", "DB_ENGINE": "sqlite", "SMS_PROVIDER": "mock", "SQLITE_PATH": os.path.join(tmp.name, "e2e.sqlite3")}
+    for command in ("migrate", "seed_demo"):
+        subprocess.run([py, "manage.py", command], cwd=backend_dir, env=env, check=True, stdout=subprocess.DEVNULL)
     proc = subprocess.Popen(
         [py, "manage.py", "runserver", "127.0.0.1:8011", "--noreload"],
         cwd=backend_dir,
+        env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -268,6 +275,7 @@ def main():
     finally:
         proc.terminate()
         proc.wait(timeout=5)
+        tmp.cleanup()
 
 
 if __name__ == "__main__":
