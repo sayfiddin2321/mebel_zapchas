@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write # Releases bo'limiga APK qo'yish uchun
 
 jobs:
   test-apk:
@@ -51,3 +51,11 @@ jobs:
         with:
           name: mebelpos-sinov-apk
           path: ${{ runner.temp }}/mebelpos-sinov-*.apk
+      - name: Releases bo'limiga qo'yish (havola doim bir xil)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp "$RUNNER_TEMP/mebelpos-sinov-$VERSION_CODE.apk" "$RUNNER_TEMP/mebelpos-sinov.apk"
+          gh release view sinov > /dev/null 2>&1 || gh release create sinov --prerelease --target "$GITHUB_SHA" --title "MebelPOS sinov APK" --notes "Faqat sinov uchun, mijozlarga tarqatilmaydi."
+          gh release upload sinov "$RUNNER_TEMP/mebelpos-sinov.apk" --clobber
+          gh release edit sinov --notes "Faqat sinov uchun, mijozlarga tarqatilmaydi. Versiya: sinov-$VERSION_CODE"
