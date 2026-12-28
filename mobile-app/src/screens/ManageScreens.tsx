@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { db, type LocalCustomer, type LocalSupplier } from "../lib/db";
+import { Undo2 } from "lucide-react";
+import { useItemLines } from "../components/ItemLines";
+import { db, makeUuid, type LocalCustomer, type LocalProduct, type LocalSupplier } from "../lib/db";
 import { api, type Page } from "../lib/api";
 import { can, type AuthUser, type Permission } from "../lib/sync";
 import { addDays, formatUZS, localDate, localDateTime, localTime, parseNum } from "../lib/util";
@@ -72,6 +74,7 @@ function CustomerSheet({ user, customer, onClose, onDone }: { user: AuthUser; cu
 /* ---------------- Ta'minotchilar ---------------- */
 interface SupplierHistory {
   stock_ins: Array<{ id: number; total_cost: string; debt_amount: string; occurred_at: string }>;
+  returns: Array<{ id: number; amount: string; refund_amount: string; occurred_at: string; items: Array<{ product_name: string; quantity: string; unit_name: string }> }>;
   payments: Array<{ id: number; amount: string; paid_at: string; payment_method: string }>;
 }
 
@@ -79,7 +82,7 @@ export function SuppliersScreen({ user, onBack, onDataChanged, refreshTick }: Pa
   const [rows, setRows] = useState<LocalSupplier[]>([]);
   const [selected, setSelected] = useState<LocalSupplier | "new" | null>(null);
   useEffect(() => { db.suppliers.orderBy("name").toArray().then(setRows); }, [refreshTick]);
-  const total = rows.reduce((s, r) => s + r.balance, 0);
+  const total = rows.reduce((s, r) => s + Math.max(0, r.balance), 0);
   return (
     <div className="p-4 pt-1 pb-32 space-y-3">
       <ScreenHeader title="Ta'minotchilar" onBack={onBack}><Btn small onClick={() => setSelected("new")}>+ Yangi</Btn></ScreenHeader>
@@ -89,7 +92,7 @@ export function SuppliersScreen({ user, onBack, onDataChanged, refreshTick }: Pa
         {rows.map((s) => (
           <button key={s.client_uuid} type="button" onClick={() => setSelected(s)} className={`${cardCls} !py-3 text-left flex justify-between gap-3 text-sm`}>
             <span><b>{s.name}</b><span className="block text-xs text-slate-500">{s.phone}</span></span>
-            <b className={s.balance > 0 ? "text-rose-600" : "text-emerald-700"}>{s.balance > 0 ? formatUZS(s.balance) : "Qarz yo'q"}</b>
+            <b className={`text-right ${s.balance > 0 ? "text-rose-600" : "text-emerald-700"}`}>{s.balance > 0 ? formatUZS(s.balance) : s.balance < 0 ? <>{formatUZS(-s.balance)}<span className="block text-xs font-medium">bizga qarzi</span></> : "Qarz yo'q"}</b>
           </button>
         ))}
       </div>
@@ -105,6 +108,7 @@ function SupplierSheet({ user, supplier, onClose, onDone }: { user: AuthUser; su
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState<"CASH" | "CARD">("CASH");
   const [history, setHistory] = useState<SupplierHistory | null>(null);
+  const [returning, setReturning] = useState(false);
   const { busy, run } = useBusy();
   useEffect(() => { if (supplier) api<SupplierHistory>(`/inventory/suppliers/${supplier.id}/history/`).then(setHistory).catch(toastError); }, [supplier]);
   const save = () => run(async () => {
@@ -118,8 +122,11 @@ function SupplierSheet({ user, supplier, onClose, onDone }: { user: AuthUser; su
     toast("To'lov yozildi, kassadan chiqarildi");
     onDone();
   });
+  if (supplier && returning) return <SupplierReturnSheet user={user} supplier={supplier} onClose={() => setReturning(false)} onDone={onDone} />;
   return (
     <Sheet title={supplier ? supplier.name : "Yangi ta'minotchi"} onClose={onClose}>
+      {supplier && supplier.balance < 0 && <div className="p-3 rounded-2xl bg-emerald-50 text-sm">Ta&apos;minotchining bizga qarzi: <b className="text-emerald-800">{formatUZS(-supplier.balance)}</b></div>}
+      {supplier && <Btn tone="gray" onClick={() => setReturning(true)}><Undo2 className="w-4 h-4" /> Tovarni qaytarish</Btn>}
       {supplier && supplier.balance > 0 && can(user, "can_manage_expenses") && (
         <div className="p-3 rounded-2xl bg-rose-50 space-y-2.5">
           <div className="text-sm">Qarzimiz: <b className="text-rose-700">{formatUZS(supplier.balance)}</b></div>
@@ -140,11 +147,84 @@ function SupplierSheet({ user, supplier, onClose, onDone }: { user: AuthUser; su
           {history.stock_ins.map((s) => (
             <div key={`s${s.id}`} className="flex justify-between"><span>{localDate(s.occurred_at)} kirim</span><span>{formatUZS(s.total_cost)}{Number(s.debt_amount) > 0 && ` (qarz ${formatUZS(s.debt_amount)})`}</span></div>
           ))}
+          {history.returns.map((r) => (
+            <div key={`r${r.id}`} className="flex justify-between gap-3 text-amber-800"><span>{localDate(r.occurred_at)} qaytarildi: {r.items.map((i) => `${i.product_name} ${Number(i.quantity)} ${i.unit_name}`).join(", ")}</span><span className="shrink-0">{formatUZS(r.amount)}</span></div>
+          ))}
           {history.payments.map((p) => (
             <div key={`p${p.id}`} className="flex justify-between text-emerald-700"><span>{localDate(p.paid_at)} to&apos;lov</span><span>{formatUZS(p.amount)}</span></div>
           ))}
         </div>
       )}
+    </Sheet>
+  );
+}
+
+function SupplierReturnSheet({ user, supplier, onClose, onDone }: { user: AuthUser; supplier: LocalSupplier; onClose: () => void; onDone: () => void }) {
+  const [products, setProducts] = useState<LocalProduct[]>([]);
+  const [money, setMoney] = useState(false);
+  const [refund, setRefund] = useState<string | null>(null);
+  const [method, setMethod] = useState<"CASH" | "CARD">("CASH");
+  const [note, setNote] = useState("");
+  const [uuid] = useState(makeUuid);
+  const { lines, total, editor } = useItemLines(products);
+  const { busy, run } = useBusy();
+  useEffect(() => { db.products.orderBy("name").toArray().then(setProducts); }, []);
+
+  const refundNum = !money ? 0 : refund === null ? total : parseNum(refund);
+  const left = supplier.balance - (total - refundNum);
+  const short = lines.find((l) => l.qtyNum * l.multiplier > l.product.stock_qty);
+  const problem = lines.some((l) => l.qtyNum <= 0 || l.costNum <= 0)
+    ? "Miqdor va kelish narxini kiriting"
+    : short
+      ? `${short.product.name}: omborda ${short.product.stock_qty} ${short.product.base_unit_name} bor`
+      : lines.some((l) => !l.product.id)
+        ? "Yangi tovar hali serverga yuborilmagan. Avval sinxronlang"
+        : refundNum > total
+          ? "Qaytgan pul tovar summasidan katta"
+          : "";
+
+  const save = () => run(async () => {
+    await api(`/inventory/suppliers/${supplier.id}/return/`, "POST", {
+      client_uuid: uuid, refund_amount: refundNum, refund_method: method, note: note.trim(),
+      items: lines.map((l) => ({ product: l.product.id, unit: l.unitId, quantity: l.qtyNum, unit_cost: l.costNum })),
+    });
+    toast("Tovar qaytarildi, ombordan chiqarildi");
+    onDone();
+  });
+
+  return (
+    <Sheet title={`Qaytarish: ${supplier.name}`} onClose={onClose}>
+      {editor}
+      {lines.length > 0 && (
+        <>
+          {can(user, "can_manage_expenses") && (
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100">
+              {[false, true].map((value) => (
+                <button key={String(value)} type="button" onClick={() => setMoney(value)} className={`py-2.5 rounded-xl text-sm font-semibold transition ${money === value ? "bg-white text-brand-800 shadow-sm" : "text-slate-500"}`}>
+                  {value ? "Pul qaytardi" : "Qarzdan ayirish"}
+                </button>
+              ))}
+            </div>
+          )}
+          {money && (
+            <div className="space-y-2.5">
+              <Field label="Qaytgan pul"><NumInput value={refund ?? String(total)} onChange={(e) => setRefund(e.target.value)} /></Field>
+              <div className="flex gap-2">
+                <Chip active={method === "CASH"} onClick={() => setMethod("CASH")}>Naqd</Chip>
+                <Chip active={method === "CARD"} onClick={() => setMethod("CARD")}>Karta</Chip>
+              </div>
+            </div>
+          )}
+          <Field label="Sababi"><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Masalan: brak, singan" className={inputCls} /></Field>
+          <div className="rounded-2xl bg-slate-50 p-4 space-y-1.5 text-sm">
+            <div className="flex justify-between"><span className="text-slate-500">Qaytariladigan tovar</span><b>{formatUZS(total)}</b></div>
+            <div className="flex justify-between"><span className="text-slate-500">Hozirgi qarzimiz</span><span>{formatUZS(Math.max(0, supplier.balance))}</span></div>
+            <div className="flex justify-between font-bold"><span>{left < 0 ? "Ta'minotchi bizga qarz bo'ladi" : "Qaytargandan keyin qarzimiz"}</span><span className={left < 0 ? "text-emerald-700" : ""}>{formatUZS(Math.abs(left))}</span></div>
+          </div>
+        </>
+      )}
+      {problem && <div className="text-xs font-semibold text-rose-600">{problem}</div>}
+      <Btn disabled={busy || !lines.length || Boolean(problem)} onClick={save}>{busy ? "Saqlanmoqda..." : "Qaytarish"}</Btn>
     </Sheet>
   );
 }

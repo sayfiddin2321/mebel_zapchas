@@ -6,6 +6,7 @@ import { can, type AuthUser } from "../lib/sync";
 import { saveBlob } from "../lib/files";
 import { formatUZS, parseNum, round2, round3 } from "../lib/util";
 import { ask, Btn, cardCls, Chip, confirmAsk, Empty, Field, inputCls, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
+import { useItemLines } from "../components/ItemLines";
 import Scanner from "../components/Scanner";
 
 interface Props {
@@ -410,17 +411,8 @@ function Conversions({ product, units, onDone }: { product: LocalProduct; units:
   );
 }
 
-interface InLine {
-  uuid: string;
-  unit: string;
-  qty: string;
-  cost: string;
-}
-
 function StockInSheet({ initial, products, canPay, onClose, onDone }: { initial: LocalProduct | null; products: LocalProduct[]; canPay: boolean; onClose: () => void; onDone: () => void }) {
-  const newLine = (p: LocalProduct): InLine => ({ uuid: p.client_uuid, unit: p.base_unit_name, qty: "1", cost: p.cost_price ? String(p.cost_price) : "" });
-  const [rows, setRows] = useState<InLine[]>(initial ? [newLine(initial)] : []);
-  const [search, setSearch] = useState("");
+  const { lines, total, editor } = useItemLines(products, initial);
   const [suppliers, setSuppliers] = useState<LocalSupplier[]>([]);
   const [supplier, setSupplier] = useState("");
   const [track, setTrack] = useState(canPay);
@@ -433,18 +425,7 @@ function StockInSheet({ initial, products, canPay, onClose, onDone }: { initial:
     db.suppliers.orderBy("name").toArray().then(setSuppliers);
   }, []);
 
-  const lines = rows.map((r) => {
-    const product = products.find((p) => p.client_uuid === r.uuid)!;
-    const conv = product.conversions.find((c) => c.from_unit_name === r.unit);
-    return { ...r, product, unitId: conv?.from_unit ?? product.base_unit_id, multiplier: conv?.multiplier_to_base ?? 1, qtyNum: parseNum(r.qty), costNum: parseNum(r.cost) };
-  });
-  const total = round2(lines.reduce((s, l) => s + l.qtyNum * l.costNum, 0));
   const paidNum = paid === null ? total : parseNum(paid);
-  const matches = search.trim()
-    ? products.filter((p) => `${p.name} ${p.barcode}`.toLowerCase().includes(search.trim().toLowerCase()) && !rows.some((r) => r.uuid === p.client_uuid)).slice(0, 6)
-    : [];
-  const patch = (i: number, value: Partial<InLine>) => setRows(rows.map((r, n) => (n === i ? { ...r, ...value } : r)));
-
   const save = () =>
     run(async () => {
       if (!lines.length || lines.some((l) => l.qtyNum <= 0 || l.costNum <= 0)) throw new Error("Har bir tovar uchun miqdor va kelish narxini kiriting");
@@ -481,45 +462,7 @@ function StockInSheet({ initial, products, canPay, onClose, onDone }: { initial:
 
   return (
     <Sheet title="Kirim hujjati" onClose={onClose}>
-      <SearchBox value={search} onChange={setSearch} placeholder="Tovar qo'shish: nomi yoki shtrix-kod" />
-      {matches.map((p) => (
-        <button
-          key={p.client_uuid}
-          type="button"
-          onClick={() => {
-            setRows([...rows, newLine(p)]);
-            setSearch("");
-          }}
-          className="w-full text-left px-3 py-2 rounded-xl bg-slate-50 text-sm"
-        >
-          {p.name}
-        </button>
-      ))}
-      {lines.map((l, i) => (
-        <div key={l.uuid} className="p-3 rounded-2xl border border-slate-200 space-y-2">
-          <div className="flex justify-between gap-2 text-sm font-semibold">
-            {l.product.name}
-            <button type="button" aria-label="Olib tashlash" onClick={() => setRows(rows.filter((_, n) => n !== i))} className="text-rose-500">
-              <Trash2 className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="grid grid-cols-3 gap-2">
-            <Field label="Miqdor">
-              <NumInput value={l.qty} onChange={(e) => patch(i, { qty: e.target.value })} />
-            </Field>
-            <Field label="Birlik">
-              <select value={l.unit} onChange={(e) => patch(i, { unit: e.target.value, cost: "" })} className={inputCls}>
-                {[l.product.base_unit_name, ...l.product.conversions.map((c) => c.from_unit_name)].map((u) => (
-                  <option key={u}>{u}</option>
-                ))}
-              </select>
-            </Field>
-            <Field label={`1 ${l.unit} narxi`}>
-              <NumInput value={l.cost} onChange={(e) => patch(i, { cost: e.target.value })} />
-            </Field>
-          </div>
-        </div>
-      ))}
+      {editor}
       <Field label="Ta'minotchi">
         <select value={supplier} onChange={(e) => setSupplier(e.target.value)} className={inputCls}>
           <option value="">Tanlanmagan</option>

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Banknote, CreditCard, HandCoins, MapPin, Minus, Plus, ScanLine, Wallet, ShoppingCart, Trash2, UserRound } from "lucide-react";
+import { Banknote, CreditCard, Eye, EyeOff, HandCoins, MapPin, Minus, Plus, ScanLine, Wallet, ShoppingCart, Trash2, UserRound } from "lucide-react";
 import { db, enqueueOp, makeUuid, type LocalCategory, type LocalCustomer, type LocalProduct, type LocalSale, type PaymentType } from "../lib/db";
 import { can, getShopMeta, type AuthUser } from "../lib/sync";
 import { addDays, formatUZS, localDate, normalizePhone, parseNum, round2, round3 } from "../lib/util";
@@ -23,6 +23,8 @@ interface PricedLine extends CartLine {
   qtyNum: number;
   listPrice: number;
   unitPrice: number;
+  /** null: kelish narxi kiritilmagan yoki ko'rishga ruxsat yo'q */
+  unitCost: number | null;
   subtotal: number;
 }
 
@@ -34,6 +36,7 @@ const PAY: Record<PayMode, { label: string; icon: typeof Banknote }> = {
   NASIYA: { label: "Nasiya", icon: HandCoins },
 };
 const CART_KEY = "mebelpos_cart";
+const HIDE_PROFIT_KEY = "mebelpos_hide_profit";
 
 function loadCart(): CartLine[] {
   try {
@@ -57,6 +60,14 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
   const [receipt, setReceipt] = useState<LocalSale | null>(null);
 
   const canDiscount = can(user, "can_give_discount");
+  const canCost = can(user, "can_view_cost_price");
+  // Ekran mijozga ko'rinib turganda foydani yashirish mumkin
+  const [hideProfit, setHideProfit] = useState(() => localStorage.getItem(HIDE_PROFIT_KEY) === "1");
+  const showProfit = canCost && !hideProfit;
+  const toggleProfit = () => {
+    localStorage.setItem(HIDE_PROFIT_KEY, hideProfit ? "0" : "1");
+    setHideProfit(!hideProfit);
+  };
   const meta = getShopMeta();
 
   useEffect(() => {
@@ -93,7 +104,7 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
       const qtyNum = Math.max(0, round3(parseNum(line.qty)));
       return [
         {
-          ...line, product, multiplier, qtyNum, listPrice, unitPrice,
+          ...line, product, multiplier, qtyNum, listPrice, unitPrice, unitCost: product.cost_price ? round2(product.cost_price * multiplier) : null,
           unit: conv ? line.unit : product.base_unit_name,
           unitId: conv?.from_unit ?? product.base_unit_id,
           subtotal: round2(qtyNum * unitPrice),
@@ -103,6 +114,9 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
   }, [cart, products, customer]);
 
   const total = round2(lines.reduce((sum, l) => sum + l.subtotal, 0));
+
+  // Bitta tovarning kelish narxi noma'lum bo'lsa ham jami foyda noto'g'ri chiqadi, shuning uchun null
+  const cost = lines.every((l) => l.unitCost !== null) ? round2(lines.reduce((sum, l) => sum + l.qtyNum * l.unitCost!, 0)) : null;
 
   const needed = useMemo(() => {
     const map: Record<string, number> = {};
@@ -183,18 +197,37 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
               >
                 <Plus className="w-4 h-4" />
               </button>
-              <span className="text-xs text-slate-500">×</span>
+              <b className="ml-auto text-base text-slate-900 whitespace-nowrap">{formatUZS(l.subtotal)}</b>
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-slate-500 shrink-0">1 {l.unit} narxi</span>
               {canDiscount ? (
-                <NumInput aria-label="Narx" value={l.price ?? String(l.listPrice)} onChange={(e) => patchLine(index, { price: e.target.value })} className="!py-2 !px-2 min-w-0" />
+                <NumInput aria-label="Sotish narxi" value={l.price ?? String(l.listPrice)} onChange={(e) => patchLine(index, { price: e.target.value })} className="!py-2 !px-3 min-w-0 font-bold" />
               ) : (
-                <span className="text-xs font-semibold">{formatUZS(l.unitPrice)}</span>
+                <span className="font-semibold">{formatUZS(l.unitPrice)}</span>
+              )}
+              {l.unitPrice !== l.listPrice && (
+                <button type="button" onClick={() => patchLine(index, { price: null })} className="shrink-0 font-semibold text-brand-700">
+                  Asli {l.listPrice.toLocaleString("ru-RU")}
+                </button>
               )}
             </div>
+            {canCost && l.unitCost !== null && l.unitPrice < l.unitCost && (
+              <div className="text-xs font-semibold text-rose-600">Kelish narxidan past, zarar{showProfit && `: ${formatUZS((l.unitCost - l.unitPrice) * l.qtyNum)}`}</div>
+            )}
             <div className="flex items-center justify-between text-xs">
               <span className={short ? "text-rose-600 font-semibold" : "text-slate-400"}>
                 Qoldiq: {l.product.stock_qty} {l.product.base_unit_name}
               </span>
-              <b className="text-sm text-slate-900">{formatUZS(l.subtotal)}</b>
+              {showProfit &&
+                (l.unitCost === null ? (
+                  <span className="text-slate-400">Kelish narxi kiritilmagan</span>
+                ) : (
+                  <span className="text-slate-500 text-right">
+                    Kelish {formatUZS(l.unitCost)}
+                    {l.unitPrice >= l.unitCost && <b className="block text-emerald-700">Foyda {formatUZS((l.unitPrice - l.unitCost) * l.qtyNum)}</b>}
+                  </span>
+                ))}
             </div>
           </div>
         );
@@ -208,6 +241,14 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
         <span className="text-sm text-slate-500">{lines.length} xil tovar</span>
         <span className="text-xl font-bold text-slate-900">{formatUZS(total)}</span>
       </div>
+      {canCost && lines.length > 0 && (
+        <div className="flex items-center justify-between text-sm">
+          <button type="button" onClick={toggleProfit} className="flex items-center gap-1.5 text-slate-500">
+            {hideProfit ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />} {hideProfit ? "Foydani ko'rsatish" : "Sof foyda"}
+          </button>
+          {showProfit && <Profit value={cost === null ? null : total - cost} />}
+        </div>
+      )}
       {cartProblem && <div className="text-xs font-semibold text-rose-600">{cartProblem}</div>}
       <Btn disabled={!lines.length || Boolean(cartProblem) || meta?.subscription_expired} onClick={() => setCheckout(true)}>
         To&apos;lovga o&apos;tish
@@ -336,6 +377,7 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
           user={user}
           lines={lines}
           total={total}
+          cost={showProfit ? cost : null}
           needed={needed}
           customers={customers}
           customer={customer}
@@ -366,9 +408,18 @@ interface CheckoutProps {
   onCustomer: (c: LocalCustomer | null) => void;
   onClose: () => void;
   onDone: (sale: LocalSale) => void;
+  /** null: foyda ko'rsatilmaydi */
+  cost: number | null;
 }
 
-function Checkout({ user, lines, total, needed, customers, customer, onCustomer, onClose, onDone }: CheckoutProps) {
+const Profit = ({ value }: { value: number | null }) =>
+  value === null ? (
+    <span className="text-xs text-slate-400">kelish narxi to&apos;liq emas</span>
+  ) : (
+    <b className={value < 0 ? "text-rose-600" : "text-emerald-700"}>{formatUZS(value)}</b>
+  );
+
+function Checkout({ user, lines, total, cost, needed, customers, customer, onCustomer, onClose, onDone }: CheckoutProps) {
   const [mode, setMode] = useState<PayMode>("CASH");
   const [discount, setDiscount] = useState("");
   const [percent, setPercent] = useState(false);
@@ -508,6 +559,12 @@ function Checkout({ user, lines, total, needed, customers, customer, onCustomer,
       <div className="hero p-5">
         <div className="text-xs text-brand-100">To&apos;lanadigan summa</div>
         <div className="text-4xl font-bold tracking-tight mt-1">{formatUZS(net)}</div>
+        {cost !== null && (
+          <div className="flex justify-between text-sm text-brand-100 mt-3 pt-3 border-t border-white/15">
+            <span>{net < cost ? "Zarar" : "Sof foyda"}</span>
+            <b className={net < cost ? "text-rose-200" : "text-white"}>{formatUZS(Math.abs(net - cost))}</b>
+          </div>
+        )}
         {discountSum > 0 && (
           <div className="text-xs text-amber-300 mt-1">
             Jami {formatUZS(total)}, chegirma {formatUZS(discountSum)}

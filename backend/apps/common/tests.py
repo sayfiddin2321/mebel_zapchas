@@ -323,6 +323,32 @@ class StockAndSupplierTests(BaseCase):
         report = self.o.get("/api/v1/reports/period/").data
         self.assertEqual((report["stock_losses"], report["net_profit"]), (1500.0, -1500.0))
 
+    def test_supplier_return(self):
+        supplier = Supplier.objects.create(shop=self.shop, name="GTV", balance=600)
+        url = f"/api/v1/inventory/suppliers/{supplier.id}/return/"
+
+        def send(qty, **extra):
+            body = {"items": [{"product": self.product.id, "quantity": qty, "unit_cost": 100, **extra.pop("item", {})}], **extra}
+            return self.o.post(url, body, format="json")
+
+        self.assertEqual(send(101).status_code, 400)
+        self.assertEqual(send(5, refund_amount=501).status_code, 400)
+        self.assertEqual((self.stock(), self.cash()), (100, 0))
+        # Qarzdan ayriladi, takror so'rov ikkinchi marta yozilmaydi
+        key = str(uuid.uuid4())
+        for _ in range(2):
+            self.assertEqual(send(4, client_uuid=key).status_code, 201)
+        supplier.refresh_from_db()
+        self.assertEqual((self.stock(), supplier.balance, self.cash()), (96, 200, 0))
+        # 1 quti = 10 dona, 300 so'mi naqd qaytdi, qolgani uchun ta'minotchi bizdan qarzdor
+        self.assertEqual(send(1, item={"unit": self.quti.id, "unit_cost": 1000}, refund_amount=300).status_code, 201)
+        supplier.refresh_from_db()
+        self.assertEqual((self.stock(), supplier.balance, self.cash()), (86, -500, 300))
+        self.assertEqual(len(self.o.get(f"/api/v1/inventory/suppliers/{supplier.id}/history/").data["returns"]), 2)
+        report = self.o.get("/api/v1/reports/period/").data
+        self.assertEqual((report["net_profit"], report["supplier_debt"], report["cash_flow"][0]["label"]), (0.0, 0.0, "Ta'minotchidan qaytgan pul"))
+        self.assertEqual(self.e.post(url, {}, format="json").status_code, 403)
+
     def test_cash_flow_report_matches_cashbox(self):
         self.nasiya(paid="500")
         self.push(self.o, "expense_create", {"category": "RENT", "amount": 120, "payment_method": "CARD"})

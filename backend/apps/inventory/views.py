@@ -30,10 +30,12 @@ from apps.inventory.serializers import (
     StockInSerializer,
     StockMovementSerializer,
     SupplierPaymentSerializer,
+    SupplierReturnInputSerializer,
+    SupplierReturnSerializer,
     SupplierSerializer,
     UnitSerializer,
 )
-from apps.inventory.services import pay_supplier, write_off
+from apps.inventory.services import pay_supplier, return_to_supplier, write_off
 
 
 class CategoryViewSet(TenantModelViewSet):
@@ -57,8 +59,8 @@ class SupplierViewSet(TenantModelViewSet):
     search_fields = ["name", "phone", "company"]
 
     def perform_destroy(self, instance):
-        if instance.balance > 0:
-            raise BusinessError("Ta'minotchiga to'lanmagan qarz bor.")
+        if instance.balance != 0:
+            raise BusinessError("Ta'minotchi bilan hisob-kitob yopilmagan.")
         super().perform_destroy(instance)
 
     @action(detail=True, methods=["post"], url_path="pay")
@@ -77,12 +79,23 @@ class SupplierViewSet(TenantModelViewSet):
             status=status.HTTP_201_CREATED,
         )
 
+    @action(detail=True, methods=["post"], url_path="return")
+    def return_goods(self, request, pk=None):
+        supplier = self.get_object()
+        serializer = SupplierReturnInputSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        if serializer.validated_data["refund_amount"] > 0 and not user_can(request.user, "can_manage_expenses"):
+            raise PermissionDenied("Kassaga pul qabul qilishga ruxsatingiz yo'q.")
+        ret = return_to_supplier(supplier=supplier, user=request.user, **serializer.validated_data)
+        return Response(SupplierReturnSerializer(ret).data, status=status.HTTP_201_CREATED)
+
     @action(detail=True, methods=["get"], url_path="history")
     def history(self, request, pk=None):
         supplier = self.get_object()
         return Response(
             {
                 "stock_ins": StockInSerializer(supplier.stock_ins.prefetch_related("items__product", "items__unit")[:50], many=True).data,
+                "returns": SupplierReturnSerializer(supplier.returns.prefetch_related("items__product", "items__unit")[:50], many=True).data,
                 "payments": SupplierPaymentSerializer(supplier.payments.all()[:50], many=True).data,
             }
         )

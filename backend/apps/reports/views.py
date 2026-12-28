@@ -82,7 +82,7 @@ class PeriodReportView(APIView):
         start, end = get_period(request)
         totals = period_totals(shop, start, end)
         data = {k: float(v) if isinstance(v, Decimal) else v for k, v in totals.items()}
-        supplier_debt = Supplier.objects.filter(shop=shop, is_deleted=False).aggregate(s=Sum("balance"))["s"] or 0
+        supplier_debt = Supplier.objects.filter(shop=shop, is_deleted=False, balance__gt=0).aggregate(s=Sum("balance"))["s"] or 0
         data.update(
             {
                 "start_date": str(start),

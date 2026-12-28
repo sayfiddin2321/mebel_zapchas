@@ -37,7 +37,7 @@ class Supplier(TenantModel):
     phone = models.CharField(max_length=20, blank=True, default="")
     company = models.CharField(max_length=150, blank=True, default="")
     note = models.TextField(blank=True, default="")
-    balance = models.DecimalField(max_digits=14, decimal_places=2, default=0, help_text="Ta'minotchiga bizning qarzimiz")
+    balance = models.DecimalField(max_digits=14, decimal_places=2, default=0, help_text="Ta'minotchiga bizning qarzimiz; manfiy bo'lsa u bizdan qarzdor")
 
     class Meta:
         ordering = ["name"]
@@ -131,6 +131,7 @@ class StockMovement(TenantModel):
         ("RETURN", "Qaytarish"),
         ("ADJUSTMENT", "Inventarizatsiya / Tuzatish"),
         ("WRITE_OFF", "Ombordan chiqim"),
+        ("SUPPLIER_RETURN", "Ta'minotchiga qaytarish"),
     ]
 
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="stock_movements")
@@ -197,6 +198,31 @@ class StockIn(TenantModel):
 class StockInItem(TenantModel):
     stock_in = models.ForeignKey(StockIn, on_delete=models.CASCADE, related_name="items")
     product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name="stock_in_items")
+    unit = models.ForeignKey(Unit, on_delete=models.PROTECT)
+    quantity = models.DecimalField(max_digits=14, decimal_places=3)
+    base_quantity = models.DecimalField(max_digits=14, decimal_places=3)
+    unit_cost = models.DecimalField(max_digits=14, decimal_places=2)
+    subtotal = models.DecimalField(max_digits=14, decimal_places=2)
+
+
+class SupplierReturn(TenantModel):
+    """Brak yoki ortiqcha tovarni ta'minotchiga qaytarish."""
+
+    supplier = models.ForeignKey(Supplier, on_delete=models.PROTECT, related_name="returns")
+    amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    refund_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0, help_text="Pul bo'lib qaytgan qismi")
+    refund_method = models.CharField(max_length=16, choices=[("CASH", "Naqd"), ("CARD", "Karta")], default="CASH")
+    note = models.CharField(max_length=255, blank=True, default="")
+    occurred_at = models.DateTimeField(default=timezone.now, db_index=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
+
+    class Meta:
+        ordering = ["-occurred_at"]
+
+
+class SupplierReturnItem(TenantModel):
+    supplier_return = models.ForeignKey(SupplierReturn, on_delete=models.CASCADE, related_name="items")
+    product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name="supplier_return_items")
     unit = models.ForeignKey(Unit, on_delete=models.PROTECT)
     quantity = models.DecimalField(max_digits=14, decimal_places=3)
     base_quantity = models.DecimalField(max_digits=14, decimal_places=3)

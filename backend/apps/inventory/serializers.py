@@ -10,6 +10,7 @@ from apps.inventory.models import (
     StockMovement,
     Supplier,
     SupplierPayment,
+    SupplierReturn,
     Unit,
 )
 from apps.inventory.services import count_product, create_product, create_stock_in, log_price_change
@@ -222,6 +223,22 @@ class SupplierPaymentSerializer(serializers.ModelSerializer):
     class Meta:
         model = SupplierPayment
         fields = ["id", "supplier", "amount", "payment_method", "note", "paid_at", "created_by_name"]
+
+
+class SupplierReturnInputSerializer(serializers.Serializer):
+    items = StockInItemInputSerializer(many=True)
+    refund_amount = serializers.DecimalField(max_digits=14, decimal_places=2, required=False, default=0, min_value=0)
+    refund_method = serializers.ChoiceField(choices=["CASH", "CARD"], required=False, default="CASH")
+    note = serializers.CharField(required=False, allow_blank=True, default="", max_length=255)
+    client_uuid = serializers.UUIDField(required=False)
+
+
+class SupplierReturnSerializer(serializers.ModelSerializer):
+    items = StockInItemSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = SupplierReturn
+        fields = ["id", "client_uuid", "supplier", "amount", "refund_amount", "refund_method", "note", "occurred_at", "items"]
 
 
 class InventoryCountSerializer(serializers.ModelSerializer):

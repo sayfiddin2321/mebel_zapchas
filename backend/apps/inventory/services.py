@@ -6,7 +6,9 @@ from django.db.models import F
 from apps.audit.models import log_audit
 from apps.common.exceptions import BusinessError
 from apps.common.utils import MONEY, QTY, parse_client_datetime, to_decimal
-from apps.inventory.models import InventoryCount, PriceHistory, Product, StockIn, StockInItem, StockMovement, Supplier, SupplierPayment
+from apps.inventory.models import (
+    InventoryCount, PriceHistory, Product, StockIn, StockInItem, StockMovement, Supplier, SupplierPayment, SupplierReturn, SupplierReturnItem,
+)
 
 
 def log_price_change(product, old_cost, old_sell, user):
@@ -122,6 +124,66 @@ def pay_supplier(*, supplier, user, amount, payment_method="CASH", note="") -> S
         reference_id=f"SUP-{payment.id}", note=f"Ta'minotchiga to'lov: {supplier.name}",
     )
     return payment
+
+
+@transaction.atomic
+def return_to_supplier(*, supplier, user, items, refund_amount=0, refund_method="CASH", note="", client_uuid=None) -> SupplierReturn:
+    """
+    Tovar ombordan chiqadi. refund_amount pul bo'lib kassaga qaytadi, qolgani ta'minotchiga qarzimizdan ayriladi.
+    Qarz yetmasa balans manfiy bo'ladi: ta'minotchi bizdan qarzdor, keyingi kirimda hisobga olinadi.
+    """
+    from apps.sales.services import check_method, record_cash
+
+    supplier = Supplier.objects.select_for_update().get(pk=supplier.pk)
+    shop = supplier.shop
+    if client_uuid:
+        # Javob yo'lda yo'qolib so'rov takrorlansa ikki marta qaytarilmaydi
+        existing = SupplierReturn.objects.filter(shop=shop, client_uuid=client_uuid).first()
+        if existing:
+            return existing
+    if not items:
+        raise BusinessError("Kamida bitta mahsulot kiriting.")
+    extra = {"client_uuid": client_uuid} if client_uuid else {}
+    ret = SupplierReturn.objects.create(
+        shop=shop, supplier=supplier, refund_method=check_method(refund_method), note=(note or "")[:255], created_by=user, **extra
+    )
+    total = Decimal("0")
+    for row in items:
+        product = Product.objects.select_for_update().filter(pk=row["product"].pk, shop=shop, is_deleted=False).first()
+        if not product:
+            raise BusinessError("Mahsulot topilmadi.")
+        unit = row.get("unit") or product.base_unit
+        qty = to_decimal(row.get("quantity"), "Miqdor", positive=True, quant=QTY)
+        unit_cost = to_decimal(row.get("unit_cost"), "Kelish narxi", minimum=0, quant=MONEY)
+        base_qty = product.convert_to_base_qty(qty, unit).quantize(QTY)
+        if base_qty > product.stock_qty:
+            raise BusinessError(f"{product.name}: omborda faqat {product.stock_qty:g} {product.base_unit.short_name} bor.")
+        subtotal = (qty * unit_cost).quantize(MONEY)
+        total += subtotal
+        SupplierReturnItem.objects.create(
+            shop=shop, supplier_return=ret, product=product, unit=unit, quantity=qty, base_quantity=base_qty,
+            unit_cost=unit_cost, subtotal=subtotal,
+        )
+        StockMovement.record(
+            shop=shop, product=product, movement_type="SUPPLIER_RETURN", delta_qty_base=-base_qty, unit=unit, input_qty=qty,
+            reference_id=f"SUPRET-{ret.id}", note=(note or f"Ta'minotchiga qaytarildi: {supplier.name}")[:255], created_by=user,
+        )
+    refund = to_decimal(refund_amount or 0, "Qaytgan pul", minimum=0, quant=MONEY)
+    if refund > total:
+        raise BusinessError("Qaytgan pul qaytarilgan tovar summasidan katta.")
+    ret.amount, ret.refund_amount = total, refund
+    ret.save()
+    if total > refund:
+        _change_supplier_balance(supplier, refund - total)
+    record_cash(
+        shop=shop, user=user, direction="IN", source="SUPPLIER", method=refund_method, amount=refund,
+        reference_id=f"SUPRET-{ret.id}", note=f"Ta'minotchidan qaytgan pul: {supplier.name}",
+    )
+    log_audit(
+        shop=shop, user=user, action="CREATE", entity_type="SupplierReturn", entity_id=ret.id,
+        summary=f"Ta'minotchiga qaytarish: {supplier.name}, {total:g} so'm",
+    )
+    return ret
 
 
 @transaction.atomic

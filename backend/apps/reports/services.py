@@ -86,11 +86,12 @@ def cash_flow(shop, start, end) -> list[dict]:
         .annotate(total=Sum("amount"))
     )
     labels = dict(CashboxTransaction.SOURCE_CHOICES)
+    refund_label = "Ta'minotchidan qaytgan pul"
     result = {}
     for r in rows:
         item = result.setdefault(
             (r["direction"], r["source"]),
-            {"direction": r["direction"], "source": r["source"], "label": labels[r["source"]], "cash": 0.0, "card": 0.0, "total": 0.0},
+            {"direction": r["direction"], "source": r["source"], "label": refund_label if (r["direction"], r["source"]) == ("IN", "SUPPLIER") else labels[r["source"]], "cash": 0.0, "card": 0.0, "total": 0.0},
         )
         item["card" if r["payment_method"] == "CARD" else "cash"] += float(r["total"])
         item["total"] += float(r["total"])
