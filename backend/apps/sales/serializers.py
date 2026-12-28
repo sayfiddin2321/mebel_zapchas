@@ -1,10 +1,10 @@
-from datetime import timedelta
-from decimal import Decimal
-from django.db import transaction
-from django.utils import timezone
+from django.db.models import Sum
 from rest_framework import serializers
-from apps.inventory.models import Product, StockMovement, Unit
-from apps.sales.models import CashboxTransaction, Customer, Expense, Sale, SaleItem
+
+from apps.common.utils import normalize_phone
+from apps.inventory.models import Product, Unit
+from apps.sales.models import CashboxTransaction, CashShift, Customer, Expense, Sale, SaleItem, SaleReturn
+from apps.sales.services import create_expense, create_sale
 
 
 class CustomerSerializer(serializers.ModelSerializer):
@@ -12,15 +12,28 @@ class CustomerSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Customer
-        fields = ["id", "client_uuid", "full_name", "phone", "address", "note", "active_debt", "sync_version", "updated_at"]
+        fields = ["id", "client_uuid", "full_name", "phone", "address", "note", "price_type", "credit_limit", "active_debt", "sync_version", "updated_at"]
 
     def get_active_debt(self, obj):
-        from django.db.models import Sum
-
+        if hasattr(obj, "active_debt_sum"):
+            return float(obj.active_debt_sum or 0)
         val = obj.debts.filter(is_deleted=False, status__in=["OPEN", "PARTIAL", "OVERDUE"]).aggregate(
             s=Sum("remaining_amount")
         )["s"]
         return float(val or 0)
+
+    def validate_phone(self, value):
+        phone = normalize_phone(value)
+        if not phone:
+            raise serializers.ValidationError("Telefon raqami noto'g'ri.")
+        request = self.context.get("request")
+        if request and request.user.shop_id:
+            clash = Customer.objects.filter(shop_id=request.user.shop_id, phone=phone, is_deleted=False)
+            if self.instance:
+                clash = clash.exclude(pk=self.instance.pk)
+            if clash.exists():
+                raise serializers.ValidationError("Bu raqamli mijoz allaqachon bor.")
+        return phone
 
 
 class SaleItemInputSerializer(serializers.Serializer):
@@ -43,10 +56,16 @@ class SaleItemSerializer(serializers.ModelSerializer):
             "unit",
             "unit_name",
             "quantity",
+            "returned_quantity",
             "base_quantity",
             "unit_price",
             "subtotal",
         ]
+
+
+class PaymentInputSerializer(serializers.Serializer):
+    method = serializers.ChoiceField(choices=["CASH", "CARD"])
+    amount = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=0)
 
 
 class SaleSerializer(serializers.ModelSerializer):
@@ -55,8 +74,9 @@ class SaleSerializer(serializers.ModelSerializer):
     sold_by_name = serializers.CharField(source="sold_by.full_name", read_only=True, default="")
     items = SaleItemSerializer(many=True, read_only=True)
     items_input = SaleItemInputSerializer(many=True, write_only=True)
+    payments = PaymentInputSerializer(many=True, write_only=True, required=False)
 
-    # Optional inline nasiya fields so mobile POS creates Sale + Customer + Nasiya + 5 SMS in 1 request!
+    # Nasiya maydonlari: bitta so'rovda savdo + mijoz + nasiya + 5 SMS yaratiladi
     due_date = serializers.DateField(write_only=True, required=False, allow_null=True)
     customer_full_name = serializers.CharField(write_only=True, required=False, allow_blank=True)
     customer_phone_input = serializers.CharField(write_only=True, required=False, allow_blank=True)
@@ -73,7 +93,10 @@ class SaleSerializer(serializers.ModelSerializer):
             "total_amount",
             "discount_amount",
             "paid_amount",
+            "paid_cash",
+            "paid_card",
             "debt_amount",
+            "returned_amount",
             "is_returned",
             "returned_at",
             "return_reason",
@@ -82,150 +105,52 @@ class SaleSerializer(serializers.ModelSerializer):
             "sold_at",
             "items",
             "items_input",
+            "payments",
             "due_date",
             "customer_full_name",
             "customer_phone_input",
             "created_at",
         ]
-        read_only_fields = ["total_amount", "debt_amount", "is_returned", "returned_at"]
+        read_only_fields = [
+            "total_amount", "paid_cash", "paid_card", "debt_amount", "returned_amount", "is_returned", "returned_at", "return_reason",
+        ]
 
-    @transaction.atomic
     def create(self, validated_data):
-        items_data = validated_data.pop("items_input", [])
-        due_date = validated_data.pop("due_date", None)
-        cust_name = (validated_data.pop("customer_full_name", "") or "").strip()
-        cust_phone = (validated_data.pop("customer_phone_input", "") or "").strip()
-
-        if not items_data:
-            raise serializers.ValidationError({"items_input": "Kamida bitta mahsulot qo'shing."})
-
-        request = self.context.get("request")
-        shop = validated_data.get("shop") or request.user.shop
-        user = request.user if request and request.user.is_authenticated else None
-
-        customer = validated_data.get("customer")
-        if not customer and cust_phone:
-            customer, _ = Customer.objects.get_or_create(
-                shop=shop,
-                phone=cust_phone,
-                defaults={"full_name": cust_name or cust_phone},
-            )
-
-        payment_type = validated_data.get("payment_type", "CASH")
-        discount_amount = Decimal(str(validated_data.get("discount_amount", 0)))
-
-        sale = Sale.objects.create(
-            shop=shop,
-            customer=customer,
-            payment_type=payment_type,
-            discount_amount=discount_amount,
+        return create_sale(
+            shop=validated_data["shop"],
+            user=self.context["request"].user,
+            items=validated_data["items_input"],
+            payment_type=validated_data.get("payment_type", "CASH"),
+            discount_amount=validated_data.get("discount_amount", 0),
+            paid_amount=validated_data.get("paid_amount", 0),
+            payments=validated_data.get("payments"),
+            customer=validated_data.get("customer"),
+            customer_name=validated_data.get("customer_full_name", ""),
+            customer_phone=validated_data.get("customer_phone_input", ""),
+            due_date=validated_data.get("due_date"),
             note=validated_data.get("note", ""),
-            sold_by=user,
-            sold_at=validated_data.get("sold_at") or timezone.now(),
-            **({"client_uuid": validated_data["client_uuid"]} if validated_data.get("client_uuid") else {}),
+            sold_at=validated_data.get("sold_at"),
+            client_uuid=validated_data.get("client_uuid"),
         )
 
-        total_amount = Decimal("0")
-        total_cost = Decimal("0")
-        item_summaries = []
 
-        for item in items_data:
-            product = item["product"]
-            if product.shop_id != shop.id:
-                raise serializers.ValidationError("Boshqa do'kon mahsulotini sotib bo'lmaydi.")
-            unit = item.get("unit") or product.base_unit
-            qty = Decimal(str(item["quantity"]))
-            base_qty = product.convert_to_base_qty(qty, unit)
+class SaleReturnSerializer(serializers.ModelSerializer):
+    created_by_name = serializers.CharField(source="created_by.full_name", read_only=True, default="")
 
-            unit_price = item.get("unit_price")
-            if unit_price is None:
-                if unit.id == product.base_unit_id:
-                    unit_price = product.sell_price
-                else:
-                    conv = product.unit_conversions.filter(from_unit=unit, is_deleted=False).first()
-                    unit_price = (
-                        conv.sell_price_override
-                        if conv and conv.sell_price_override is not None
-                        else product.sell_price * conv.multiplier_to_base
-                    )
-            unit_price = Decimal(str(unit_price))
-            subtotal = (qty * unit_price).quantize(Decimal("0.01"))
-            item_cost = (base_qty * product.cost_price).quantize(Decimal("0.01"))
-            total_amount += subtotal
-            total_cost += item_cost
+    class Meta:
+        model = SaleReturn
+        fields = ["id", "sale", "amount", "debt_reduced", "refund_amount", "refund_method", "reason", "created_by_name", "occurred_at"]
 
-            SaleItem.objects.create(
-                shop=shop,
-                sale=sale,
-                product=product,
-                unit=unit,
-                quantity=qty,
-                base_quantity=base_qty,
-                unit_price=unit_price,
-                cost_price_snapshot=product.cost_price,
-                subtotal=subtotal,
-            )
-            StockMovement.record(
-                shop=shop,
-                product=product,
-                movement_type="SALE",
-                delta_qty_base=-base_qty,
-                unit=unit,
-                input_qty=qty,
-                reference_id=f"SALE-{sale.id}",
-                note=f"Savdo #{sale.id}",
-                created_by=user,
-            )
-            item_summaries.append(f"{product.name} ({qty:g} {unit.short_name})")
 
-        net_total = max(Decimal("0"), total_amount - discount_amount)
-        if payment_type in ("CASH", "CARD"):
-            paid_amount = net_total
-            debt_amount = Decimal("0")
-        elif payment_type == "NASIYA":
-            paid_amount = Decimal(str(validated_data.get("paid_amount", 0)))
-            debt_amount = max(Decimal("0"), net_total - paid_amount)
-        else:  # MIXED
-            paid_amount = Decimal(str(validated_data.get("paid_amount", 0)))
-            debt_amount = max(Decimal("0"), net_total - paid_amount)
+class CashShiftSerializer(serializers.ModelSerializer):
+    user_name = serializers.CharField(source="user.full_name", read_only=True)
 
-        if debt_amount > 0 and not customer:
-            raise serializers.ValidationError({"customer": "Nasiya savdo uchun mijoz ismi va telefon raqami shart."})
-
-        sale.total_amount = total_amount
-        sale.total_cost = total_cost
-        sale.paid_amount = paid_amount
-        sale.debt_amount = debt_amount
-        sale.save(update_fields=["total_amount", "total_cost", "paid_amount", "debt_amount", "sync_version", "updated_at"])
-
-        if paid_amount > 0:
-            CashboxTransaction.objects.create(
-                shop=shop,
-                direction="IN",
-                source="SALE",
-                payment_method="CARD" if payment_type == "CARD" else "CASH",
-                amount=paid_amount,
-                reference_id=f"SALE-{sale.id}",
-                note=f"Savdo #{sale.id}",
-                created_by=user,
-            )
-
-        if debt_amount > 0:
-            from apps.nasiya.services import create_debt_with_sms_schedule
-
-            effective_due = due_date or (timezone.localdate() + timedelta(days=30))
-            create_debt_with_sms_schedule(
-                shop=shop,
-                customer=customer,
-                sale=sale,
-                total_amount=net_total,
-                initial_payment=paid_amount,
-                due_date=effective_due,
-                items_summary=", ".join(item_summaries),
-                created_by=user,
-            )
-
-        return sale
+    class Meta:
+        model = CashShift
+        fields = [
+            "id", "client_uuid", "user", "user_name", "opened_at", "opening_cash", "closed_at", "expected_cash", "counted_cash",
+            "difference", "note",
+        ]
 
 
 class ExpenseSerializer(serializers.ModelSerializer):
@@ -241,26 +166,12 @@ class ExpenseSerializer(serializers.ModelSerializer):
             "payment_method",
             "note",
             "created_by_name",
+            "occurred_at",
             "created_at",
         ]
 
-    @transaction.atomic
     def create(self, validated_data):
-        request = self.context.get("request")
-        shop = validated_data.get("shop") or request.user.shop
-        user = request.user if request and request.user.is_authenticated else None
-        expense = Expense.objects.create(created_by=user, **validated_data)
-        CashboxTransaction.objects.create(
-            shop=shop,
-            direction="OUT",
-            source="EXPENSE",
-            payment_method=expense.payment_method,
-            amount=expense.amount,
-            reference_id=f"EXP-{expense.id}",
-            note=f"{expense.get_category_display()}: {expense.note}",
-            created_by=user,
-        )
-        return expense
+        return create_expense(user=self.context["request"].user, **{"category": "OTHER", **validated_data})
 
 
 class CashboxTransactionSerializer(serializers.ModelSerializer):
@@ -278,5 +189,6 @@ class CashboxTransactionSerializer(serializers.ModelSerializer):
             "reference_id",
             "note",
             "created_by_name",
+            "occurred_at",
             "created_at",
         ]

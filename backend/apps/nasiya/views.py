@@ -1,18 +1,20 @@
-from rest_framework import serializers, status
+from django.utils.dateparse import parse_date
+from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.common.mixins import TenantModelViewSet
-from apps.common.permissions import IsActiveShopMember, make_employee_permission
+from apps.common.permissions import IsSuperAdmin, make_employee_permission
 from apps.nasiya.models import Debt, DebtPayment, ScheduledSMS
 from apps.nasiya.services import (
     apply_debt_payment,
     create_debt_with_sms_schedule,
     dispatch_due_sms_batch,
     dispatch_single_sms,
+    reschedule_debt,
 )
-from apps.sales.models import Customer
+from apps.sales.services import get_or_create_customer
 
 
 class DebtPaymentSerializer(serializers.ModelSerializer):
@@ -51,11 +53,19 @@ class ScheduledSMSSerializer(serializers.ModelSerializer):
         ]
 
 
+class DebtSMSSerializer(serializers.ModelSerializer):
+    sms_type_display = serializers.CharField(source="get_sms_type_display", read_only=True)
+
+    class Meta:
+        model = ScheduledSMS
+        fields = ["id", "sms_type", "sms_type_display", "status", "scheduled_for", "sent_at", "last_error"]
+
+
 class DebtSerializer(serializers.ModelSerializer):
     customer_name = serializers.CharField(source="customer.full_name", read_only=True)
     customer_phone = serializers.CharField(source="customer.phone", read_only=True)
     payments = DebtPaymentSerializer(many=True, read_only=True)
-    scheduled_sms = ScheduledSMSSerializer(many=True, read_only=True)
+    scheduled_sms = DebtSMSSerializer(many=True, read_only=True)
     customer_full_name = serializers.CharField(write_only=True, required=False, allow_blank=True)
     customer_phone_input = serializers.CharField(write_only=True, required=False, allow_blank=True)
 
@@ -73,6 +83,7 @@ class DebtSerializer(serializers.ModelSerializer):
             "items_summary",
             "total_amount",
             "initial_payment",
+            "returned_amount",
             "remaining_amount",
             "issued_date",
             "due_date",
@@ -82,7 +93,7 @@ class DebtSerializer(serializers.ModelSerializer):
             "scheduled_sms",
             "created_at",
         ]
-        read_only_fields = ["remaining_amount", "status"]
+        read_only_fields = ["sale", "returned_amount", "remaining_amount", "status"]
         extra_kwargs = {"customer": {"required": False}}
 
     def create(self, validated_data):
@@ -96,16 +107,13 @@ class DebtSerializer(serializers.ModelSerializer):
         if not customer:
             if not cust_phone:
                 raise serializers.ValidationError({"customer_phone_input": "Mijoz telefon raqami shart."})
-            customer, _ = Customer.objects.get_or_create(
-                shop=shop,
-                phone=cust_phone,
-                defaults={"full_name": cust_name or cust_phone},
-            )
+            customer = get_or_create_customer(shop, cust_phone, cust_name)
+            if not customer:
+                raise serializers.ValidationError({"customer_phone_input": "Telefon raqami noto'g'ri."})
 
         return create_debt_with_sms_schedule(
             shop=shop,
             customer=customer,
-            sale=validated_data.get("sale"),
             total_amount=validated_data["total_amount"],
             initial_payment=validated_data.get("initial_payment", 0),
             due_date=validated_data["due_date"],
@@ -117,63 +125,58 @@ class DebtSerializer(serializers.ModelSerializer):
 
 
 class DebtViewSet(TenantModelViewSet):
-    queryset = Debt.objects.select_related("customer", "sale").prefetch_related("payments", "scheduled_sms")
+    http_method_names = ["get", "post", "head", "options"]
+    queryset = Debt.objects.select_related("customer", "sale").prefetch_related("payments__received_by", "scheduled_sms")
     serializer_class = DebtSerializer
-    permission_classes = [make_employee_permission("can_manage_nasiya")]
+    permission_classes = [make_employee_permission("can_manage_nasiya", restrict_read=True)]
     filterset_fields = ["status", "customer", "due_date"]
     search_fields = ["customer__full_name", "customer__phone", "items_summary"]
 
     @action(detail=True, methods=["post"], url_path="pay")
     def pay(self, request, pk=None):
-        debt = self.get_object()
-        amount = request.data.get("amount")
-        payment_method = request.data.get("payment_method", "CASH")
-        note = request.data.get("note", "")
-        try:
-            payment = apply_debt_payment(
-                debt=debt,
-                amount=amount,
-                payment_method=payment_method,
-                note=note,
-                received_by=request.user,
-            )
-        except ValueError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-
-        debt.refresh_from_db()
+        payment = apply_debt_payment(
+            debt=self.get_object(),
+            amount=request.data.get("amount"),
+            payment_method=request.data.get("payment_method", "CASH"),
+            note=request.data.get("note", ""),
+            received_by=request.user,
+        )
         return Response(
-            {
-                "payment": DebtPaymentSerializer(payment).data,
-                "debt": DebtSerializer(debt).data,
-            },
+            {"payment": DebtPaymentSerializer(payment).data, "debt": DebtSerializer(self.get_object()).data},
             status=status.HTTP_201_CREATED,
         )
 
+    @action(detail=True, methods=["post"], url_path="reschedule")
+    def reschedule(self, request, pk=None):
+        due_date = parse_date(str(request.data.get("due_date") or ""))
+        reschedule_debt(debt=self.get_object(), due_date=due_date, user=request.user)
+        return Response(DebtSerializer(self.get_object()).data)
 
-class ScheduledSMSViewSet(TenantModelViewSet):
-    queryset = ScheduledSMS.objects.select_related("shop", "debt__customer")
+
+class ScheduledSMSViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    queryset = ScheduledSMS.objects.select_related("shop", "debt__customer").order_by("-scheduled_for")
     serializer_class = ScheduledSMSSerializer
-    permission_classes = [IsActiveShopMember]
-    http_method_names = ["get", "post", "head", "options"]
+    permission_classes = [make_employee_permission("can_manage_nasiya", restrict_read=True)]
     filterset_fields = ["status", "sms_type", "shop"]
     search_fields = ["phone", "message", "debt__customer__full_name"]
+
+    def get_queryset(self):
+        qs = super().get_queryset().filter(is_deleted=False)
+        user = self.request.user
+        return qs if user.role == "SUPER_ADMIN" else qs.filter(shop_id=user.shop_id)
 
     @action(detail=True, methods=["post"], url_path="retry")
     def retry_sms(self, request, pk=None):
         sms = self.get_object()
-        if sms.status == "SENT":
-            return Response({"detail": "SMS allaqachon yuborilgan."}, status=400)
-        sms.status = "PENDING"
-        sms.save(update_fields=["status", "sync_version", "updated_at"])
-        result = dispatch_single_sms(sms)
-        return Response(ScheduledSMSSerializer(result).data)
+        if sms.status not in ("PENDING", "FAILED"):
+            return Response({"detail": "Bu SMSni qayta yuborib bo'lmaydi."}, status=400)
+        return Response(ScheduledSMSSerializer(dispatch_single_sms(sms)).data)
 
 
 class DispatchDueSMSView(APIView):
-    permission_classes = [IsActiveShopMember]
+    """Barcha do'konlar navbatini yuboradi, shuning uchun faqat Super Admin uchun."""
+
+    permission_classes = [IsSuperAdmin]
 
     def post(self, request):
-        if request.user.role not in ("SUPER_ADMIN", "SHOP_OWNER"):
-            return Response({"detail": "Ruxsat yo'q."}, status=403)
-        stats = dispatch_due_sms_batch()
-        return Response(stats)
+        return Response(dispatch_due_sms_batch())

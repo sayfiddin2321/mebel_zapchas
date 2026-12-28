@@ -20,6 +20,7 @@ class Debt(TenantModel):
     total_amount = models.DecimalField(max_digits=14, decimal_places=2)
     initial_payment = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     remaining_amount = models.DecimalField(max_digits=14, decimal_places=2)
+    returned_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     issued_date = models.DateField(default=timezone.localdate)
     due_date = models.DateField(db_index=True)
     status = models.CharField(max_length=16, choices=STATUS_CHOICES, default="OPEN", db_index=True)
@@ -34,7 +35,7 @@ class Debt(TenantModel):
 
     @property
     def paid_total(self) -> Decimal:
-        return self.total_amount - self.remaining_amount
+        return self.total_amount - self.returned_amount - self.remaining_amount
 
 
 class DebtPayment(TenantModel):
@@ -59,6 +60,7 @@ class ScheduledSMS(TenantModel):
     ]
     STATUS_CHOICES = [
         ("PENDING", "Kutilmoqda"),
+        ("SENDING", "Yuborilmoqda"),
         ("SENT", "Yuborildi"),
         ("FAILED", "Xatolik"),
         ("CANCELLED", "Bekor qilingan"),

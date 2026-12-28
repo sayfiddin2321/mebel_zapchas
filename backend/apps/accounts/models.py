@@ -44,6 +44,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     can_manage_products = models.BooleanField(default=False)
     can_manage_nasiya = models.BooleanField(default=True)
     can_manage_expenses = models.BooleanField(default=False)
+    can_give_discount = models.BooleanField(default=False)
     can_view_reports = models.BooleanField(default=False)
     can_view_cost_price = models.BooleanField(default=False)
 

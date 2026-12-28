@@ -1,0 +1,164 @@
+from decimal import Decimal
+
+from django.db import transaction
+from django.db.models import F
+
+from apps.audit.models import log_audit
+from apps.common.exceptions import BusinessError
+from apps.common.utils import MONEY, QTY, parse_client_datetime, to_decimal
+from apps.inventory.models import InventoryCount, PriceHistory, Product, StockIn, StockInItem, StockMovement, Supplier, SupplierPayment
+
+
+def log_price_change(product, old_cost, old_sell, user):
+    if product.cost_price != old_cost or product.sell_price != old_sell:
+        PriceHistory.objects.create(
+            shop=product.shop,
+            product=product,
+            old_cost_price=old_cost,
+            new_cost_price=product.cost_price,
+            old_sell_price=old_sell,
+            new_sell_price=product.sell_price,
+            changed_by=user,
+        )
+
+
+@transaction.atomic
+def create_product(*, shop, user, initial_stock=0, **fields) -> Product:
+    """Boshlang'ich qoldiq ham ombor jurnali (StockMovement) orqali yoziladi."""
+    initial = to_decimal(initial_stock, "Boshlang'ich qoldiq", minimum=0, quant=QTY)
+    product = Product.objects.create(shop=shop, stock_qty=0, **fields)
+    if initial > 0:
+        StockMovement.record(
+            shop=shop, product=product, movement_type="INITIAL", delta_qty_base=initial, note="Boshlang'ich qoldiq", created_by=user
+        )
+    return product
+
+
+@transaction.atomic
+def create_stock_in(
+    *, shop, user, items, supplier=None, paid_amount=None, payment_method="CASH", note="", occurred_at=None, client_uuid=None
+) -> StockIn:
+    """
+    paid_amount=None: to'lov yuritilmaydi (kassa va ta'minotchi qarziga tegmaydi).
+    Aks holda to'langani kassadan chiqadi, qolgani ta'minotchiga qarz bo'ladi.
+    """
+    from apps.sales.services import record_cash
+
+    if not items:
+        raise BusinessError("Kamida bitta mahsulot kiriting.")
+    if supplier and supplier.shop_id != shop.id:
+        raise BusinessError("Ta'minotchi topilmadi.")
+    extra = {"client_uuid": client_uuid} if client_uuid else {}
+    stock_in = StockIn.objects.create(
+        shop=shop, supplier=supplier, note=(note or "")[:255], received_by=user,
+        occurred_at=parse_client_datetime(occurred_at), **extra,
+    )
+    total = Decimal("0")
+    for row in items:
+        product = Product.objects.select_for_update().filter(pk=row["product"].pk, shop=shop).first()
+        if not product:
+            raise BusinessError("Kirim mahsuloti topilmadi.")
+        unit = row.get("unit") or product.base_unit
+        qty = to_decimal(row.get("quantity"), "Miqdor", positive=True, quant=QTY)
+        unit_cost = to_decimal(row.get("unit_cost"), "Kelish narxi", minimum=0, quant=MONEY)
+        base_qty = product.convert_to_base_qty(qty, unit).quantize(QTY)
+        subtotal = (qty * unit_cost).quantize(MONEY)
+        total += subtotal
+        StockInItem.objects.create(
+            shop=shop, stock_in=stock_in, product=product, unit=unit, quantity=qty, base_quantity=base_qty,
+            unit_cost=unit_cost, subtotal=subtotal,
+        )
+        # Oxirgi kelish narxi asosiy birlikka o'tkazib saqlanadi
+        old_cost = product.cost_price
+        if base_qty > 0 and subtotal > 0:
+            product.cost_price = (subtotal / base_qty).quantize(MONEY)
+            product.save(update_fields=["cost_price"])
+            log_price_change(product, old_cost, product.sell_price, user)
+        StockMovement.record(
+            shop=shop, product=product, movement_type="STOCK_IN", delta_qty_base=base_qty, unit=unit, input_qty=qty,
+            reference_id=f"STOCKIN-{stock_in.id}", note=note or "Kirim", created_by=user,
+        )
+
+    stock_in.total_cost = total
+    if paid_amount is not None:
+        paid = to_decimal(paid_amount, "To'langan summa", minimum=0, quant=MONEY)
+        if paid > total:
+            raise BusinessError("To'langan summa kirim summasidan katta.")
+        if paid < total and not supplier:
+            raise BusinessError("Qarzga kirim uchun ta'minotchini tanlang.")
+        stock_in.paid_amount, stock_in.debt_amount = paid, total - paid
+        record_cash(
+            shop=shop, user=user, direction="OUT", source="SUPPLIER", method=payment_method, amount=paid,
+            reference_id=f"STOCKIN-{stock_in.id}", note=f"Kirim #{stock_in.id}: {supplier.name if supplier else ''}",
+            occurred_at=stock_in.occurred_at,
+        )
+        if stock_in.debt_amount > 0:
+            _change_supplier_balance(supplier, stock_in.debt_amount)
+    stock_in.save()
+    return stock_in
+
+
+def _change_supplier_balance(supplier, delta):
+    Supplier.objects.filter(pk=supplier.pk).update(balance=F("balance") + delta)
+    supplier.refresh_from_db(fields=["balance"])
+    supplier.save(update_fields=["balance"])
+
+
+@transaction.atomic
+def pay_supplier(*, supplier, user, amount, payment_method="CASH", note="") -> SupplierPayment:
+    from apps.sales.services import check_method, record_cash
+
+    supplier = Supplier.objects.select_for_update().get(pk=supplier.pk)
+    amount = to_decimal(amount, "To'lov summasi", positive=True, quant=MONEY)
+    if amount > supplier.balance:
+        raise BusinessError(f"To'lov qarzdan katta. Hozirgi qarz: {supplier.balance:g}")
+    payment = SupplierPayment.objects.create(
+        shop=supplier.shop, supplier=supplier, amount=amount, payment_method=check_method(payment_method),
+        note=(note or "")[:255], created_by=user,
+    )
+    _change_supplier_balance(supplier, -amount)
+    record_cash(
+        shop=supplier.shop, user=user, direction="OUT", source="SUPPLIER", method=payment_method, amount=amount,
+        reference_id=f"SUP-{payment.id}", note=f"Ta'minotchiga to'lov: {supplier.name}",
+    )
+    return payment
+
+
+@transaction.atomic
+def count_product(*, product, user, actual_qty, note="") -> InventoryCount:
+    product = Product.objects.select_for_update().get(pk=product.pk)
+    actual = to_decimal(actual_qty, "Haqiqiy qoldiq", minimum=0, quant=QTY)
+    diff = actual - product.stock_qty
+    count = InventoryCount.objects.create(
+        shop=product.shop, product=product, system_qty=product.stock_qty, actual_qty=actual, difference_qty=diff,
+        note=(note or "")[:255], counted_by=user,
+    )
+    if diff:
+        StockMovement.record(
+            shop=product.shop, product=product, movement_type="ADJUSTMENT", delta_qty_base=diff, input_qty=abs(diff),
+            reference_id=f"INV-{count.id}", note=note or "Inventarizatsiya", created_by=user,
+        )
+        log_audit(
+            shop=product.shop, user=user, action="UPDATE", entity_type="Product", entity_id=product.id,
+            summary=f"Inventarizatsiya: {product.name} {count.system_qty:g} -> {actual:g}",
+        )
+    return count
+
+
+@transaction.atomic
+def write_off(*, product, user, quantity, unit=None, note="") -> StockMovement:
+    product = Product.objects.select_for_update().get(pk=product.pk)
+    unit = unit or product.base_unit
+    qty = to_decimal(quantity, "Miqdor", positive=True, quant=QTY)
+    base_qty = product.convert_to_base_qty(qty, unit).quantize(QTY)
+    if base_qty > product.stock_qty:
+        raise BusinessError(f"Omborda faqat {product.stock_qty:g} bor.")
+    movement = StockMovement.record(
+        shop=product.shop, product=product, movement_type="WRITE_OFF", delta_qty_base=-base_qty, unit=unit, input_qty=qty,
+        note=note or "Ombordan chiqim", created_by=user,
+    )
+    log_audit(
+        shop=product.shop, user=user, action="UPDATE", entity_type="Product", entity_id=product.id,
+        summary=f"Ombordan chiqim: {product.name} (-{qty:g} {unit.short_name}) {note}",
+    )
+    return movement

@@ -87,6 +87,10 @@ class MebelPOSFullFlowTests(TestCase):
             stock_qty=Decimal("50"),
         )
 
+    def _on_commit(self):
+        """TestCase tranzaksiyani saqlamaydi, shuning uchun on_commit SMSlarini qo'lda ishga tushiramiz."""
+        return self.captureOnCommitCallbacks(execute=True)
+
     def _auth_client(self, phone, password):
         client = APIClient()
         resp = client.post("/api/v1/auth/login/", {"phone": phone, "password": password}, format="json")
@@ -154,18 +158,19 @@ class MebelPOSFullFlowTests(TestCase):
         c1 = self._auth_client("+998901112233", "owner123")
         due_date = timezone.localdate() + timedelta(days=5)
 
-        res = c1.post(
-            "/api/v1/sales/orders/",
-            {
-                "payment_type": "MIXED",
-                "paid_amount": "200000",
-                "customer_full_name": "Usta Olim",
-                "customer_phone_input": "+998931234567",
-                "due_date": str(due_date),
-                "items_input": [{"product": self.product1.id, "unit": self.unit_dona.id, "quantity": "100"}],
-            },
-            format="json",
-        )
+        with self._on_commit():
+            res = c1.post(
+                "/api/v1/sales/orders/",
+                {
+                    "payment_type": "MIXED",
+                    "paid_amount": "200000",
+                    "customer_full_name": "Usta Olim",
+                    "customer_phone_input": "+998931234567",
+                    "due_date": str(due_date),
+                    "items_input": [{"product": self.product1.id, "unit": self.unit_dona.id, "quantity": "100"}],
+                },
+                format="json",
+            )
         self.assertEqual(res.status_code, 201, res.data)
 
         debt = Debt.objects.get(shop=self.shop1, customer__phone="+998931234567")
@@ -186,7 +191,7 @@ class MebelPOSFullFlowTests(TestCase):
         self.assertEqual(debt.status, "PARTIAL")
 
         # Simulate time reaching 3 days before due_date -> REMINDER_3D fires with updated 600 000 so'm!
-        sim_time = timezone.now() + timedelta(days=2, hours=12)
+        sim_time = timezone.localtime().replace(hour=10, minute=0) + timedelta(days=2)
         stats = dispatch_due_sms_batch(now=sim_time)
         self.assertEqual(stats["sent"], 1)
         r3 = ScheduledSMS.objects.get(debt=debt, sms_type="REMINDER_3D")
@@ -224,7 +229,8 @@ class MebelPOSFullFlowTests(TestCase):
                 }
             ],
         }
-        r_push1 = c1.post("/api/v1/sync/push/", batch_device_a, format="json")
+        with self._on_commit():
+            r_push1 = c1.post("/api/v1/sync/push/", batch_device_a, format="json")
         self.assertEqual(r_push1.status_code, 200, r_push1.data)
         self.assertEqual(r_push1.data["applied"], 1)
         self.product1.refresh_from_db()

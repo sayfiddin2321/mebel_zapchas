@@ -1,7 +1,7 @@
 from django.urls import path
 from rest_framework import generics, serializers
 from apps.audit.models import AuditLog
-from apps.common.permissions import IsActiveShopMember
+from apps.common.permissions import IsShopOwnerOrSuperAdmin
 
 
 class AuditLogSerializer(serializers.ModelSerializer):
@@ -27,7 +27,7 @@ class AuditLogSerializer(serializers.ModelSerializer):
 
 class AuditLogListView(generics.ListAPIView):
     serializer_class = AuditLogSerializer
-    permission_classes = [IsActiveShopMember]
+    permission_classes = [IsShopOwnerOrSuperAdmin]
     filterset_fields = ["action", "entity_type"]
     search_fields = ["summary", "entity_type"]
 

@@ -1,7 +1,9 @@
 import csv
 import io
+from datetime import timedelta
 from decimal import Decimal
-from django.db.models import Count, F, Sum
+
+from django.db.models import F, Q, Sum
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -9,178 +11,149 @@ from openpyxl import Workbook
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.common.permissions import IsActiveShopMember
-from apps.inventory.models import Product, StockIn
-from apps.nasiya.models import Debt, DebtPayment, ScheduledSMS
+from apps.common.exceptions import BusinessError
+from apps.common.permissions import IsActiveShopMember, make_employee_permission, user_can
+from apps.inventory.models import Product, StockIn, Supplier
+from apps.nasiya.models import Debt, ScheduledSMS
+from apps.reports.services import daily_sales, dead_stock, period_totals, sales_by_seller, stock_value, top_products
 from apps.sales.models import CashboxTransaction, Expense, Sale
+
+CanViewReports = make_employee_permission("can_view_reports", restrict_read=True)
+
+
+def get_shop(request):
+    if not request.user.shop:
+        raise BusinessError("Foydalanuvchi do'konga biriktirilmagan.")
+    return request.user.shop
+
+
+def get_period(request):
+    today = timezone.localdate()
+    try:
+        start = parse_date(request.query_params.get("start_date", "")) or today.replace(day=1)
+        end = parse_date(request.query_params.get("end_date", "")) or today
+    except ValueError:
+        raise BusinessError("Sana noto'g'ri.")
+    if start > end or (end - start).days > 366:
+        raise BusinessError("Davr noto'g'ri: ko'pi bilan 1 yil tanlang.")
+    return start, end
 
 
 class DashboardSummaryView(APIView):
     permission_classes = [IsActiveShopMember]
 
     def get(self, request):
-        shop = request.user.shop
+        user, shop = request.user, get_shop(request)
         today = timezone.localdate()
-
-        today_sales_qs = Sale.objects.filter(
-            shop=shop, is_deleted=False, is_returned=False, created_at__date=today
+        totals = period_totals(shop, today, today)
+        debts = Debt.objects.filter(shop=shop, is_deleted=False, status__in=["OPEN", "PARTIAL", "OVERDUE"])
+        products = Product.objects.filter(shop=shop, is_deleted=False)
+        cash = CashboxTransaction.objects.filter(shop=shop, is_deleted=False).aggregate(
+            i=Sum("amount", filter=Q(direction="IN")), o=Sum("amount", filter=Q(direction="OUT"))
         )
-        today_agg = today_sales_qs.aggregate(
-            total=Sum("total_amount"),
-            paid=Sum("paid_amount"),
-            debt=Sum("debt_amount"),
-            cost=Sum("total_cost"),
-            discount=Sum("discount_amount"),
-            count=Count("id"),
-        )
-        today_expenses = (
-            Expense.objects.filter(shop=shop, is_deleted=False, created_at__date=today).aggregate(s=Sum("amount"))["s"]
-            or Decimal("0")
-        )
-        today_stock_in = (
-            StockIn.objects.filter(shop=shop, is_deleted=False, created_at__date=today).aggregate(s=Sum("total_cost"))["s"]
-            or Decimal("0")
-        )
-        today_debt_collected = (
-            DebtPayment.objects.filter(shop=shop, is_deleted=False, paid_at__date=today).aggregate(s=Sum("amount"))["s"]
-            or Decimal("0")
-        )
-
-        active_debts_qs = Debt.objects.filter(shop=shop, is_deleted=False, status__in=["OPEN", "PARTIAL", "OVERDUE"])
-        total_active_debt = active_debts_qs.aggregate(s=Sum("remaining_amount"))["s"] or Decimal("0")
-        overdue_debts_count = active_debts_qs.filter(due_date__lt=today).count()
-        due_soon_count = active_debts_qs.filter(due_date__gte=today, due_date__lte=today + timezone.timedelta(days=3)).count()
-
-        low_stock_count = Product.objects.filter(shop=shop, is_deleted=False, stock_qty__lte=F("min_stock")).count()
-        total_products = Product.objects.filter(shop=shop, is_deleted=False).count()
-
-        cash_in = CashboxTransaction.objects.filter(shop=shop, is_deleted=False, direction="IN").aggregate(s=Sum("amount"))["s"] or Decimal("0")
-        cash_out = CashboxTransaction.objects.filter(shop=shop, is_deleted=False, direction="OUT").aggregate(s=Sum("amount"))["s"] or Decimal("0")
-
-        total_rev = (today_agg["total"] or Decimal("0")) - (today_agg["discount"] or Decimal("0"))
-        gross_profit = total_rev - (today_agg["cost"] or Decimal("0"))
-
+        can_reports, can_cash = user_can(user, "can_view_reports"), user_can(user, "can_manage_expenses")
         return Response(
             {
                 "date": str(today),
-                "today_sales_total": float(total_rev),
-                "today_sales_count": today_agg["count"] or 0,
-                "today_cash_received": float((today_agg["paid"] or Decimal("0")) + today_debt_collected),
-                "today_nasiya_issued": float(today_agg["debt"] or 0),
-                "today_gross_profit": float(gross_profit) if request.user.role != "EMPLOYEE" or request.user.can_view_reports else None,
-                "today_expenses": float(today_expenses),
-                "today_stock_in": float(today_stock_in),
-                "total_active_debt": float(total_active_debt),
-                "overdue_debts_count": overdue_debts_count,
-                "due_soon_debts_count": due_soon_count,
-                "low_stock_products_count": low_stock_count,
-                "total_products_count": total_products,
-                "cashbox_balance": float(cash_in - cash_out),
+                "today_sales_total": float(totals["net_sales"]),
+                "today_sales_count": totals["sales_count"],
+                "today_returns": float(totals["returns_total"]),
+                "today_cash_received": float(totals["cash_from_sales"] + totals["nasiya_collected"] - totals["refunds_total"]),
+                "today_nasiya_issued": float(totals["nasiya_issued"]),
+                "today_gross_profit": float(totals["gross_profit"]) if can_reports else None,
+                "today_expenses": float(totals["expenses_total"]) if can_cash else None,
+                "today_stock_in": float(totals["stock_in_total"]) if can_reports else None,
+                "total_active_debt": float(debts.aggregate(s=Sum("remaining_amount"))["s"] or 0),
+                "overdue_debts_count": debts.filter(due_date__lt=today).count(),
+                "due_soon_debts_count": debts.filter(due_date__gte=today, due_date__lte=today + timedelta(days=3)).count(),
+                "low_stock_products_count": products.filter(stock_qty__lte=F("min_stock")).count(),
+                "total_products_count": products.count(),
+                "cashbox_balance": float((cash["i"] or 0) - (cash["o"] or 0)) if can_cash else None,
                 "sms_balance": shop.sms_balance,
             }
         )
 
 
 class PeriodReportView(APIView):
-    permission_classes = [IsActiveShopMember]
+    permission_classes = [CanViewReports]
 
     def get(self, request):
-        if request.user.role == "EMPLOYEE" and not request.user.can_view_reports:
-            return Response({"detail": "Hisobotlarni ko'rish uchun ruxsat yo'q."}, status=403)
-
-        shop = request.user.shop
-        today = timezone.localdate()
-        start_date = parse_date(request.query_params.get("start_date", "")) or today.replace(day=1)
-        end_date = parse_date(request.query_params.get("end_date", "")) or today
-
-        sales_qs = Sale.objects.filter(
-            shop=shop,
-            is_deleted=False,
-            is_returned=False,
-            created_at__date__gte=start_date,
-            created_at__date__lte=end_date,
-        )
-        sales_agg = sales_qs.aggregate(
-            total=Sum("total_amount"),
-            discount=Sum("discount_amount"),
-            paid=Sum("paid_amount"),
-            debt=Sum("debt_amount"),
-            cost=Sum("total_cost"),
-            count=Count("id"),
-        )
-        expenses_total = (
-            Expense.objects.filter(
-                shop=shop, is_deleted=False, created_at__date__gte=start_date, created_at__date__lte=end_date
-            ).aggregate(s=Sum("amount"))["s"]
-            or Decimal("0")
-        )
-        stock_in_total = (
-            StockIn.objects.filter(
-                shop=shop, is_deleted=False, created_at__date__gte=start_date, created_at__date__lte=end_date
-            ).aggregate(s=Sum("total_cost"))["s"]
-            or Decimal("0")
-        )
-        debt_payments_total = (
-            DebtPayment.objects.filter(
-                shop=shop, is_deleted=False, paid_at__date__gte=start_date, paid_at__date__lte=end_date
-            ).aggregate(s=Sum("amount"))["s"]
-            or Decimal("0")
-        )
-        sms_sent = ScheduledSMS.objects.filter(
-            shop=shop, status="SENT", sent_at__date__gte=start_date, sent_at__date__lte=end_date
-        ).count()
-
-        net_sales = (sales_agg["total"] or Decimal("0")) - (sales_agg["discount"] or Decimal("0"))
-        gross_profit = net_sales - (sales_agg["cost"] or Decimal("0"))
-        net_profit = gross_profit - expenses_total
-
-        return Response(
+        shop = get_shop(request)
+        start, end = get_period(request)
+        totals = period_totals(shop, start, end)
+        data = {k: float(v) if isinstance(v, Decimal) else v for k, v in totals.items()}
+        supplier_debt = Supplier.objects.filter(shop=shop, is_deleted=False).aggregate(s=Sum("balance"))["s"] or 0
+        data.update(
             {
-                "start_date": str(start_date),
-                "end_date": str(end_date),
-                "sales_count": sales_agg["count"] or 0,
-                "gross_sales": float(sales_agg["total"] or 0),
-                "discounts": float(sales_agg["discount"] or 0),
-                "net_sales": float(net_sales),
-                "cash_from_sales": float(sales_agg["paid"] or 0),
-                "nasiya_issued": float(sales_agg["debt"] or 0),
-                "nasiya_collected": float(debt_payments_total),
-                "cogs_total": float(sales_agg["cost"] or 0),
-                "gross_profit": float(gross_profit),
-                "expenses_total": float(expenses_total),
-                "net_profit": float(net_profit),
-                "stock_in_total": float(stock_in_total),
-                "sms_sent_count": sms_sent,
+                "start_date": str(start),
+                "end_date": str(end),
+                "daily": daily_sales(shop, start, end),
+                "sellers": sales_by_seller(shop, start, end),
+                "top_products": top_products(shop, start, end),
+                "dead_stock": dead_stock(shop),
+                "stock_value": stock_value(shop),
+                "supplier_debt": float(supplier_debt),
+                "sms_sent_count": ScheduledSMS.objects.filter(
+                    shop=shop, status="SENT", sent_at__date__gte=start, sent_at__date__lte=end
+                ).count(),
             }
         )
+        return Response(data)
 
 
 class ExportReportView(APIView):
-    permission_classes = [IsActiveShopMember]
+    permission_classes = [CanViewReports]
 
     def get(self, request):
-        if request.user.role == "EMPLOYEE" and not request.user.can_view_reports:
-            return Response({"detail": "Eksport uchun ruxsat yo'q."}, status=403)
-
-        shop = request.user.shop
+        shop = get_shop(request)
         report_type = request.query_params.get("type", "products")
         fmt = request.query_params.get("file_format", "xlsx")
 
         headers = []
         rows = []
 
+        def local(dt):
+            return timezone.localtime(dt).strftime("%Y-%m-%d %H:%M")
+
         if report_type == "products":
-            headers = ["ID", "Nomi", "Shtrix-kod", "Birlik", "Ombordagi joyi", "Kelish narxi", "Sotish narxi", "Qoldiq", "Min qoldiq"]
+            headers = ["ID", "Nomi", "Shtrix-kod", "Birlik", "Ombordagi joyi", "Kelish narxi", "Sotish narxi", "Ulgurji narx", "Qoldiq", "Min qoldiq"]
+            show_cost = user_can(request.user, "can_view_cost_price")
             for p in Product.objects.filter(shop=shop, is_deleted=False).select_related("base_unit"):
-                rows.append([p.id, p.name, p.barcode, p.base_unit.short_name, p.warehouse_location, float(p.cost_price), float(p.sell_price), float(p.stock_qty), float(p.min_stock)])
+                rows.append([
+                    p.id, p.name, p.barcode, p.base_unit.short_name, p.warehouse_location, float(p.cost_price) if show_cost else "",
+                    float(p.sell_price), float(p.wholesale_price or 0), float(p.stock_qty), float(p.min_stock),
+                ])
         elif report_type == "debts":
             headers = ["ID", "Mijoz", "Telefon", "Umumiy qarz", "Qolgan qarz", "Berilgan sana", "Qaytarish muddati", "Holat"]
             for d in Debt.objects.filter(shop=shop, is_deleted=False).select_related("customer"):
-                rows.append([d.id, d.customer.full_name, d.customer.phone, float(d.total_amount), float(d.remaining_amount), str(d.issued_date), str(d.due_date), d.get_status_display()])
-        else:  # sales
-            headers = ["ID", "Sana", "Mijoz", "To'lov turi", "Jami summa", "To'langan", "Nasiya", "Holat"]
-            for s in Sale.objects.filter(shop=shop, is_deleted=False).select_related("customer"):
-                rows.append([s.id, s.created_at.strftime("%Y-%m-%d %H:%M"), s.customer.full_name if s.customer else "Naqd", s.get_payment_type_display(), float(s.total_amount), float(s.paid_amount), float(s.debt_amount), "Qaytarilgan" if s.is_returned else "Faol"])
+                rows.append([
+                    d.id, d.customer.full_name, d.customer.phone, float(d.total_amount), float(d.remaining_amount), str(d.issued_date),
+                    str(d.due_date), d.get_status_display(),
+                ])
+        elif report_type == "stock_in":
+            headers = ["ID", "Sana", "Ta'minotchi", "Jami", "To'langan", "Qarz", "Izoh"]
+            for s in StockIn.objects.filter(shop=shop, is_deleted=False).select_related("supplier"):
+                rows.append([
+                    s.id, local(s.occurred_at), s.supplier.name if s.supplier else "", float(s.total_cost), float(s.paid_amount),
+                    float(s.debt_amount), s.note,
+                ])
+        elif report_type == "expenses":
+            headers = ["ID", "Sana", "Turi", "Summa", "To'lov", "Izoh"]
+            for e in Expense.objects.filter(shop=shop, is_deleted=False):
+                rows.append([e.id, local(e.occurred_at), e.get_category_display(), float(e.amount), e.get_payment_method_display(), e.note])
+        elif report_type == "sales":
+            headers = ["ID", "Sana", "Mijoz", "Sotuvchi", "To'lov turi", "Jami", "Chegirma", "To'langan", "Nasiya", "Qaytarilgan", "Holat"]
+            for s in Sale.objects.filter(shop=shop, is_deleted=False).select_related("customer", "sold_by"):
+                rows.append([
+                    s.id, local(s.sold_at), s.customer.full_name if s.customer else "Naqd", s.sold_by.full_name if s.sold_by else "",
+                    s.get_payment_type_display(), float(s.total_amount), float(s.discount_amount), float(s.paid_amount), float(s.debt_amount),
+                    float(s.returned_amount), "Qaytarilgan" if s.is_returned else "Faol",
+                ])
+        else:
+            raise BusinessError("Hisobot turi noto'g'ri.")
+
+        # Matn "=" bilan boshlansa Excel uni formula deb bajarmasligi uchun
+        rows = [["'" + c if isinstance(c, str) and c[:1] in ("=", "@", "-") else c for c in row] for row in rows]
 
         if fmt == "csv":
             resp = HttpResponse(content_type="text/csv; charset=utf-8")
@@ -193,6 +166,7 @@ class ExportReportView(APIView):
         wb = Workbook()
         ws = wb.active
         ws.title = report_type.capitalize()
+        ws.freeze_panes = "A2"
         ws.append(headers)
         for row in rows:
             ws.append(row)

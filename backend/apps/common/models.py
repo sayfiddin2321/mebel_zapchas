@@ -26,6 +26,8 @@ class TenantModel(SyncableModel):
         abstract = True
 
     def save(self, *args, **kwargs):
+        if kwargs.get("update_fields") is not None:
+            kwargs["update_fields"] = {*kwargs["update_fields"], "sync_version", "updated_at"}
         if self.shop_id:
             from apps.shops.models import Shop
 

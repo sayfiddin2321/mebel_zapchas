@@ -2,6 +2,9 @@ from decimal import Decimal
 from django.conf import settings
 from django.db import models, transaction
 from django.db.models import F
+from django.utils import timezone
+
+from apps.common.exceptions import BusinessError
 from apps.common.models import TenantModel
 
 
@@ -34,12 +37,25 @@ class Supplier(TenantModel):
     phone = models.CharField(max_length=20, blank=True, default="")
     company = models.CharField(max_length=150, blank=True, default="")
     note = models.TextField(blank=True, default="")
+    balance = models.DecimalField(max_digits=14, decimal_places=2, default=0, help_text="Ta'minotchiga bizning qarzimiz")
 
     class Meta:
         ordering = ["name"]
 
     def __str__(self):
         return self.name
+
+
+class SupplierPayment(TenantModel):
+    supplier = models.ForeignKey(Supplier, on_delete=models.PROTECT, related_name="payments")
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    payment_method = models.CharField(max_length=16, choices=[("CASH", "Naqd"), ("CARD", "Karta")], default="CASH")
+    note = models.CharField(max_length=255, blank=True, default="")
+    paid_at = models.DateTimeField(default=timezone.now)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
+
+    class Meta:
+        ordering = ["-paid_at"]
 
 
 class Product(TenantModel):
@@ -49,6 +65,7 @@ class Product(TenantModel):
     base_unit = models.ForeignKey(Unit, on_delete=models.PROTECT, related_name="products")
     cost_price = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     sell_price = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    wholesale_price = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
     stock_qty = models.DecimalField(max_digits=14, decimal_places=3, default=0)
     min_stock = models.DecimalField(max_digits=14, decimal_places=3, default=5)
     warehouse_location = models.CharField(max_length=64, blank=True, default="", help_text="Masalan: A-01, B-03, 2-qator")
@@ -67,7 +84,7 @@ class Product(TenantModel):
             return qty
         conv = self.unit_conversions.filter(from_unit=unit, is_deleted=False).first()
         if not conv:
-            raise ValueError(
+            raise BusinessError(
                 f"'{self.name}' uchun '{unit.short_name}' -> '{self.base_unit.short_name}' konvertatsiya kiritilmagan."
             )
         return qty * conv.multiplier_to_base
@@ -108,6 +125,7 @@ class StockMovement(TenantModel):
     Delta-based stock ledger for conflict-free multi-device offline sync.
     """
     MOVEMENT_TYPE_CHOICES = [
+        ("INITIAL", "Boshlang'ich qoldiq"),
         ("STOCK_IN", "Kirim"),
         ("SALE", "Savdo"),
         ("RETURN", "Qaytarish"),
@@ -120,6 +138,7 @@ class StockMovement(TenantModel):
     delta_qty_base = models.DecimalField(max_digits=14, decimal_places=3)
     unit = models.ForeignKey(Unit, on_delete=models.SET_NULL, null=True, blank=True)
     input_qty = models.DecimalField(max_digits=14, decimal_places=3, default=0)
+    cost_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
     reference_id = models.CharField(max_length=64, blank=True, default="")
     note = models.CharField(max_length=255, blank=True, default="")
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
@@ -150,6 +169,7 @@ class StockMovement(TenantModel):
             delta_qty_base=delta_qty_base,
             unit=unit or product.base_unit,
             input_qty=input_qty or abs(delta_qty_base),
+            cost_amount=(abs(delta_qty_base) * product.cost_price).quantize(Decimal("0.01")),
             reference_id=str(reference_id),
             note=note,
             created_by=created_by,
@@ -165,6 +185,9 @@ class StockIn(TenantModel):
     supplier = models.ForeignKey(Supplier, on_delete=models.SET_NULL, null=True, blank=True, related_name="stock_ins")
     total_cost = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     note = models.CharField(max_length=255, blank=True, default="")
+    paid_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    debt_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    occurred_at = models.DateTimeField(default=timezone.now, db_index=True)
     received_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
 
     class Meta:

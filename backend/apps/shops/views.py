@@ -1,5 +1,6 @@
 import io
 from django.core.management import call_command
+from django.db import connection
 from django.db.models import Count, Sum
 from django.http import FileResponse, HttpResponse
 from django.utils import timezone
@@ -117,7 +118,7 @@ class CurrentShopSettingsView(APIView):
     def patch(self, request):
         if request.user.role not in ("SHOP_OWNER", "SUPER_ADMIN") or not request.user.shop:
             return Response({"detail": "Faqat do'kon egasi sozlamalarni o'zgartira oladi."}, status=403)
-        allowed_fields = {"name", "phone", "address", "sms_enabled", "work_start_time", "work_end_time"}
+        allowed_fields = {"name", "phone", "address", "sms_enabled", "allow_negative_stock", "receipt_footer", "work_start_time", "work_end_time"}
         data = {k: v for k, v in request.data.items() if k in allowed_fields}
         serializer = ShopSerializer(request.user.shop, data=data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -225,6 +226,17 @@ class SuperAdminOverviewView(APIView):
                 "server_time": timezone.now(),
             }
         )
+
+
+class HealthView(APIView):
+    """Monitoring uchun: ilova va baza ishlayotganini tekshiradi."""
+
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []
+
+    def get(self, request):
+        connection.ensure_connection()
+        return Response({"status": "ok"})
 
 
 class TriggerBackupView(APIView):

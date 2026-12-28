@@ -1,14 +1,20 @@
+import logging
 from datetime import datetime, time, timedelta
 from decimal import Decimal
+
+from django.conf import settings
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.utils import timezone
 
 from apps.audit.models import log_audit
+from apps.common.exceptions import BusinessError
+from apps.common.utils import MONEY, parse_client_datetime, to_decimal
 from apps.nasiya.models import Debt, DebtPayment, ScheduledSMS
-from apps.nasiya.sms_providers import SMSDeliveryError, get_sms_provider
-from apps.sales.models import CashboxTransaction
+from apps.nasiya.sms_providers import get_sms_provider
 from apps.shops.models import Shop
+
+logger = logging.getLogger(__name__)
 
 
 def format_uzs(amount: Decimal) -> str:
@@ -78,7 +84,7 @@ def schedule_five_sms_for_debt(debt: Debt) -> list[ScheduledSMS]:
     created_records = []
     for sms_type, when_dt in schedule_plan:
         # Skip past reminder dates (except ON_CREATE which always fires immediately)
-        if sms_type != "ON_CREATE" and when_dt.date() < timezone.localdate():
+        if sms_type != "ON_CREATE" and timezone.localdate(when_dt) < timezone.localdate():
             continue
         sms_obj, _ = ScheduledSMS.objects.get_or_create(
             debt=debt,
@@ -95,6 +101,11 @@ def schedule_five_sms_for_debt(debt: Debt) -> list[ScheduledSMS]:
     return created_records
 
 
+def _touch(debt: Debt):
+    """Telefonlar nasiyaning yangi SMS holatini keyingi sinxronda olishi uchun."""
+    Debt.objects.get(pk=debt.pk).save(update_fields=["sync_version"])
+
+
 def cancel_pending_sms_for_debt(debt: Debt) -> int:
     """Cancels all unsent SMS reminders once a debt is paid off or cancelled."""
     return ScheduledSMS.objects.filter(debt=debt, status__in=["PENDING", "FAILED"]).update(
@@ -102,66 +113,59 @@ def cancel_pending_sms_for_debt(debt: Debt) -> int:
     )
 
 
-def dispatch_single_sms(sms: ScheduledSMS) -> ScheduledSMS:
-    """Sends a single ScheduledSMS with live remaining_amount check, retry tracking & shop balance decrement."""
-    debt = sms.debt
-    if sms.status == "SENT":
+def dispatch_single_sms(sms: ScheduledSMS, now=None) -> ScheduledSMS:
+    """
+    Bitta SMS yuboradi. Avval yozuv "SENDING" holatiga band qilinadi, shu sabab
+    ikki worker bir vaqtda ishlasa ham bitta SMS ikki marta ketmaydi.
+    """
+    claimed = ScheduledSMS.objects.filter(pk=sms.pk, status__in=["PENDING", "FAILED"]).update(
+        status="SENDING", updated_at=timezone.now()
+    )
+    sms = ScheduledSMS.objects.select_related("debt__customer", "debt__shop", "shop").get(pk=sms.pk)
+    if not claimed:
+        return sms
+    debt, shop = sms.debt, sms.shop
+
+    def finish(status, error="", failed_attempt=False):
+        sms.status = status
+        sms.last_error = error[:500]
+        sms.retry_count += 1 if failed_attempt else 0
+        sms.save()
+        _touch(debt)
         return sms
 
-    # Never send reminder if debt is already paid, cancelled, or zero remaining
     if debt.status in ("PAID", "CANCELLED") or debt.remaining_amount <= 0 or debt.is_deleted:
-        sms.status = "CANCELLED"
-        sms.save(update_fields=["status", "sync_version", "updated_at"])
-        return sms
-
-    shop = sms.shop
+        return finish("CANCELLED")
+    # Kechikib qolgan "3 kun qoldi" kabi eslatma endi noto'g'ri ma'lumot beradi
+    if sms.sms_type != "ON_CREATE" and timezone.localdate(sms.scheduled_for) < timezone.localdate(now or timezone.now()):
+        return finish("CANCELLED", "Eslatma vaqti o'tib ketgan.")
     if not shop.sms_enabled or not shop.is_active:
-        sms.last_error = "Do'kon uchun SMS xizmati o'chirilgan yoki do'kon faol emas."
-        sms.save(update_fields=["last_error", "sync_version", "updated_at"])
+        sms.status, sms.last_error = "PENDING", "Do'kon uchun SMS xizmati o'chirilgan yoki do'kon faol emas."
+        sms.save()
         return sms
-
     if shop.sms_balance <= 0:
-        sms.status = "FAILED"
-        sms.retry_count += 1
-        sms.last_error = "SMS balansi tugagan."
-        sms.save(update_fields=["status", "retry_count", "last_error", "sync_version", "updated_at"])
-        return sms
+        return finish("FAILED", "SMS balansi tugagan.", failed_attempt=True)
 
     # Dynamically rebuild text so partial payments show up-to-date remaining debt!
     sms.message = build_sms_text(debt, sms.sms_type)
     provider = get_sms_provider()
     try:
-        provider_id = provider.send(sms.phone, sms.message, sender_name=shop.sms_sender_name)
-        sms.status = "SENT"
-        sms.provider_name = provider.name
-        sms.provider_message_id = provider_id
-        sms.sent_at = timezone.now()
-        sms.last_error = ""
-        sms.save(
-            update_fields=[
-                "message",
-                "status",
-                "provider_name",
-                "provider_message_id",
-                "sent_at",
-                "last_error",
-                "sync_version",
-                "updated_at",
-            ]
-        )
-        Shop.objects.filter(pk=shop.pk).update(sms_balance=F("sms_balance") - 1)
-        log_audit(
-            shop=shop,
-            action="SMS",
-            entity_type="ScheduledSMS",
-            entity_id=sms.id,
-            summary=f"SMS yuborildi ({sms.get_sms_type_display()}) -> {sms.phone}",
-        )
-    except Exception as exc:
-        sms.retry_count += 1
-        sms.status = "FAILED"
-        sms.last_error = str(exc)[:500]
-        sms.save(update_fields=["message", "status", "retry_count", "last_error", "sync_version", "updated_at"])
+        sms.provider_message_id = provider.send(sms.phone, sms.message, sender_name=shop.sms_sender_name)
+    except Exception as exc:  # provayder yoki tarmoq xatosi
+        logger.warning("SMS #%s yuborilmadi: %s", sms.pk, exc)
+        return finish("FAILED", str(exc), failed_attempt=True)
+
+    sms.provider_name = provider.name
+    sms.sent_at = timezone.now()
+    finish("SENT")
+    Shop.objects.filter(pk=shop.pk).update(sms_balance=F("sms_balance") - 1)
+    log_audit(
+        shop=shop,
+        action="SMS",
+        entity_type="ScheduledSMS",
+        entity_id=sms.id,
+        summary=f"SMS yuborildi ({sms.get_sms_type_display()}) -> {sms.phone}",
+    )
     return sms
 
 
@@ -174,17 +178,23 @@ def create_debt_with_sms_schedule(
     total_amount: Decimal,
     initial_payment: Decimal = Decimal("0"),
     due_date,
+    issued_date=None,
     items_summary: str = "",
     note: str = "",
     created_by=None,
     client_uuid=None,
 ) -> Debt:
-    total_amount = Decimal(str(total_amount))
-    initial_payment = Decimal(str(initial_payment))
-    remaining = max(Decimal("0"), total_amount - initial_payment)
-    debt_status = "PAID" if remaining == 0 else ("PARTIAL" if initial_payment > 0 else "OPEN")
+    total_amount = to_decimal(total_amount, "Nasiya summasi", positive=True, quant=MONEY)
+    initial_payment = to_decimal(initial_payment, "Boshlang'ich to'lov", minimum=0, quant=MONEY)
+    if initial_payment > total_amount:
+        raise BusinessError("Boshlang'ich to'lov nasiya summasidan katta.")
+    issued_date = issued_date or timezone.localdate()
+    if due_date < issued_date:
+        raise BusinessError("Qaytarish sanasi berilgan sanadan oldin bo'lishi mumkin emas.")
+    remaining = total_amount - initial_payment
+    kwargs = {"client_uuid": client_uuid} if client_uuid else {}
 
-    kwargs = dict(
+    debt = Debt.objects.create(
         shop=shop,
         customer=customer,
         sale=sale,
@@ -192,23 +202,26 @@ def create_debt_with_sms_schedule(
         total_amount=total_amount,
         initial_payment=initial_payment,
         remaining_amount=remaining,
-        issued_date=timezone.localdate(),
+        issued_date=issued_date,
         due_date=due_date,
-        status=debt_status,
-        note=note,
+        status="PAID" if remaining == 0 else ("PARTIAL" if initial_payment > 0 else "OPEN"),
+        note=(note or "")[:255],
         created_by=created_by,
+        **kwargs,
     )
-    if client_uuid:
-        kwargs["client_uuid"] = client_uuid
-
-    debt = Debt.objects.create(**kwargs)
     if remaining > 0:
-        scheduled = schedule_five_sms_for_debt(debt)
-        # Immediately dispatch ON_CREATE SMS
-        for sms in scheduled:
-            if sms.sms_type == "ON_CREATE":
-                dispatch_single_sms(sms)
+        for sms in schedule_five_sms_for_debt(debt):
+            # Tashqi SMS xizmati faqat tranzaksiya saqlangandan keyin chaqiriladi.
+            # Productionda (SMS_INLINE_DISPATCH=False) buni alohida worker bajaradi.
+            if sms.sms_type == "ON_CREATE" and settings.SMS_INLINE_DISPATCH:
+                transaction.on_commit(lambda sms=sms: dispatch_single_sms(sms))
     return debt
+
+
+def _open_status(debt: Debt) -> str:
+    if debt.due_date < timezone.localdate():
+        return "OVERDUE"
+    return "PARTIAL" if debt.paid_total > 0 else "OPEN"
 
 
 @transaction.atomic
@@ -220,84 +233,111 @@ def apply_debt_payment(
     note: str = "",
     received_by=None,
     client_uuid=None,
+    paid_at=None,
 ) -> DebtPayment:
-    amount = Decimal(str(amount))
-    if amount <= 0:
-        raise ValueError("To'lov summasi 0 dan katta bo'lishi kerak.")
-    if debt.status in ("PAID", "CANCELLED"):
-        raise ValueError("Ushbu nasiya allaqachon yopilgan.")
+    from apps.sales.services import check_method, record_cash
 
-    kwargs = dict(
+    amount = to_decimal(amount, "To'lov summasi", positive=True, quant=MONEY)
+    debt = Debt.objects.select_for_update().get(pk=debt.pk)
+    if debt.status in ("PAID", "CANCELLED"):
+        raise BusinessError("Ushbu nasiya allaqachon yopilgan.")
+    if amount > debt.remaining_amount:
+        raise BusinessError(f"To'lov qolgan qarzdan katta. Qolgan qarz: {format_uzs(debt.remaining_amount)}")
+
+    kwargs = {"client_uuid": client_uuid} if client_uuid else {}
+    payment = DebtPayment.objects.create(
         shop=debt.shop,
         debt=debt,
         amount=amount,
-        payment_method=payment_method,
-        note=note,
+        payment_method=check_method(payment_method),
+        note=(note or "")[:255],
         received_by=received_by,
+        paid_at=parse_client_datetime(paid_at),
+        **kwargs,
     )
-    if client_uuid:
-        kwargs["client_uuid"] = client_uuid
-
-    payment = DebtPayment.objects.create(**kwargs)
-
-    debt.remaining_amount = max(Decimal("0"), debt.remaining_amount - amount)
-    if debt.remaining_amount == 0:
-        debt.status = "PAID"
-        debt.save(update_fields=["remaining_amount", "status", "sync_version", "updated_at"])
+    debt.remaining_amount -= amount
+    debt.status = "PAID" if debt.remaining_amount == 0 else _open_status(debt)
+    if debt.status == "PAID":
         cancel_pending_sms_for_debt(debt)
-    else:
-        debt.status = "PARTIAL"
-        debt.save(update_fields=["remaining_amount", "status", "sync_version", "updated_at"])
-
-    CashboxTransaction.objects.create(
+    debt.save(update_fields=["remaining_amount", "status"])
+    record_cash(
         shop=debt.shop,
+        user=received_by,
         direction="IN",
         source="DEBT_PAYMENT",
-        payment_method=payment_method,
+        method=payment_method,
         amount=amount,
         reference_id=f"DEBT-{debt.id}",
         note=f"Nasiya to'lovi: {debt.customer.full_name}",
-        created_by=received_by,
+        occurred_at=payment.paid_at,
     )
     return payment
 
 
+def reduce_debt_for_return(debt: Debt, amount: Decimal, *, cancelled: bool) -> Decimal:
+    """Tovar qaytganda qarzni kamaytiradi va kamaygan summani qaytaradi (tranzaksiya ichida chaqiriladi)."""
+    debt = Debt.objects.select_for_update().get(pk=debt.pk)
+    reduced = min(amount, debt.remaining_amount)
+    debt.remaining_amount -= reduced
+    debt.returned_amount += reduced
+    if cancelled:
+        debt.status = "CANCELLED"
+    elif debt.remaining_amount == 0:
+        debt.status = "PAID"
+    if debt.remaining_amount == 0:
+        cancel_pending_sms_for_debt(debt)
+    debt.save(update_fields=["remaining_amount", "returned_amount", "status"])
+    return reduced
+
+
+@transaction.atomic
+def reschedule_debt(*, debt: Debt, due_date, user) -> Debt:
+    debt = Debt.objects.select_for_update().get(pk=debt.pk)
+    if debt.remaining_amount <= 0:
+        raise BusinessError("Yopilgan nasiya muddatini o'zgartirib bo'lmaydi.")
+    if not due_date or due_date < timezone.localdate():
+        raise BusinessError("Yangi muddat bugundan oldin bo'lishi mumkin emas.")
+    old, debt.due_date = debt.due_date, due_date
+    debt.status = _open_status(debt)
+    debt.save(update_fields=["due_date", "status"])
+    ScheduledSMS.objects.filter(debt=debt).exclude(sms_type="ON_CREATE").delete()
+    schedule_five_sms_for_debt(debt)
+    log_audit(
+        shop=debt.shop, user=user, action="UPDATE", entity_type="Debt", entity_id=debt.id,
+        summary=f"Nasiya muddati o'zgardi: {debt.customer.full_name} {old} -> {due_date}",
+    )
+    return debt
+
+
 def dispatch_due_sms_batch(now=None) -> dict:
     """
-    Runs periodically (cron / Celery / API trigger) to:
-      1) Mark overdue debts
-      2) Send all PENDING SMS whose scheduled_for <= now
-      3) Retry FAILED SMS where retry_count < max_retries
+    Worker har daqiqada chaqiradi:
+      1) Muddati o'tgan nasiyalarni belgilaydi
+      2) Vaqti kelgan PENDING va qayta urinish mumkin bo'lgan FAILED SMSlarni yuboradi
     """
     now = now or timezone.now()
-    today = timezone.localdate(now) if timezone.is_aware(now) else now.date()
+    today = timezone.localdate(now)
 
-    # Mark overdue debts
-    Debt.objects.filter(
-        is_deleted=False,
-        status__in=["OPEN", "PARTIAL"],
-        remaining_amount__gt=0,
-        due_date__lt=today,
-    ).update(status="OVERDUE")
+    for debt in Debt.objects.filter(
+        is_deleted=False, status__in=["OPEN", "PARTIAL"], remaining_amount__gt=0, due_date__lt=today
+    ):
+        debt.status = "OVERDUE"
+        debt.save(update_fields=["status"])
 
-    due_qs = (
-        ScheduledSMS.objects.select_related("debt", "debt__customer", "shop")
-        .filter(scheduled_for__lte=now, is_deleted=False)
-        .filter(status="PENDING")
-    )
-    retry_qs = (
-        ScheduledSMS.objects.select_related("debt", "debt__customer", "shop")
-        .filter(scheduled_for__lte=now, is_deleted=False, status="FAILED", retry_count__lt=F("max_retries"))
+    # Worker yuborish paytida to'xtab qolgan: SMS ketgan-ketmagani noma'lum, takrorlamaymiz
+    ScheduledSMS.objects.filter(status="SENDING", updated_at__lt=timezone.now() - timedelta(minutes=15)).update(
+        status="FAILED", retry_count=F("max_retries"), last_error="Yuborish uzilib qolgan, holati noma'lum."
     )
 
+    due = ScheduledSMS.objects.filter(
+        scheduled_for__lte=now, is_deleted=False, shop__sms_enabled=True, shop__is_active=True
+    ).filter(
+        Q(status="PENDING") | Q(status="FAILED", retry_count__lt=F("max_retries"))
+    )
     stats = {"processed": 0, "sent": 0, "failed": 0, "cancelled": 0}
-    for sms in list(due_qs) + list(retry_qs):
+    for sms in list(due):
         stats["processed"] += 1
-        result = dispatch_single_sms(sms)
-        if result.status == "SENT":
-            stats["sent"] += 1
-        elif result.status == "CANCELLED":
-            stats["cancelled"] += 1
-        elif result.status == "FAILED":
-            stats["failed"] += 1
+        key = dispatch_single_sms(sms, now=now).status.lower()
+        if key in stats:
+            stats[key] += 1
     return stats

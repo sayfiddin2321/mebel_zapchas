@@ -1,3 +1,6 @@
+from datetime import timedelta
+
+from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
@@ -28,6 +31,8 @@ class Shop(models.Model):
     is_active = models.BooleanField(default=True, db_index=True)
     subscription_expires_at = models.DateField(null=True, blank=True)
     sms_enabled = models.BooleanField(default=True)
+    allow_negative_stock = models.BooleanField(default=False)
+    receipt_footer = models.CharField(max_length=255, blank=True, default="Xaridingiz uchun rahmat!")
     sms_sender_name = models.CharField(max_length=32, blank=True, default="")
     sms_balance = models.IntegerField(default=500)
     work_start_time = models.TimeField(default="09:00:00")
@@ -42,6 +47,21 @@ class Shop(models.Model):
 
     def __str__(self):
         return self.name
+
+    def save(self, *args, **kwargs):
+        # sync_version faqat F() orqali oshadi; eskirgan nusxa uni orqaga qaytarmasligi kerak
+        if not self._state.adding and kwargs.get("update_fields") is None:
+            kwargs["update_fields"] = [
+                f.name for f in self._meta.concrete_fields if not f.primary_key and f.name != "sync_version"
+            ]
+        super().save(*args, **kwargs)
+
+    @property
+    def is_subscription_expired(self) -> bool:
+        if not self.subscription_expires_at:
+            return False
+        grace = timedelta(days=settings.SUBSCRIPTION_GRACE_DAYS)
+        return timezone.localdate() > self.subscription_expires_at + grace
 
 
 class SubscriptionPayment(models.Model):

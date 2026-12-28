@@ -4,6 +4,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
 from apps.accounts.models import User
+from apps.common.utils import normalize_phone
 from apps.shops.models import AppRelease, Plan, Shop, SubscriptionPayment
 
 
@@ -47,6 +48,8 @@ class ShopSerializer(serializers.ModelSerializer):
             "sms_enabled",
             "sms_sender_name",
             "sms_balance",
+            "allow_negative_stock",
+            "receipt_footer",
             "work_start_time",
             "work_end_time",
             "sync_version",
@@ -73,13 +76,16 @@ class CreateShopWithOwnerSerializer(serializers.Serializer):
     shop_phone = serializers.CharField(max_length=20)
     address = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
     plan_id = serializers.IntegerField(required=False, allow_null=True)
-    sms_balance = serializers.IntegerField(required=False, default=500)
+    sms_balance = serializers.IntegerField(required=False)
     subscription_days = serializers.IntegerField(required=False, default=30)
     owner_full_name = serializers.CharField(max_length=150)
     owner_phone = serializers.CharField(max_length=20)
     owner_password = serializers.CharField(min_length=6, write_only=True)
 
     def validate_owner_phone(self, value):
+        value = normalize_phone(value)
+        if not value:
+            raise serializers.ValidationError("Telefon raqami noto'g'ri.")
         if User.objects.filter(phone=value).exists():
             raise serializers.ValidationError("Bu telefon raqami tizimda allaqachon ro'yxatdan o'tgan.")
         return value
@@ -126,6 +132,7 @@ class CreateShopWithOwnerSerializer(serializers.Serializer):
             can_manage_products=True,
             can_manage_nasiya=True,
             can_manage_expenses=True,
+            can_give_discount=True,
             can_view_reports=True,
             can_view_cost_price=True,
         )

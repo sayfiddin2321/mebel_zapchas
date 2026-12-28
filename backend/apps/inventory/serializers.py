@@ -1,5 +1,3 @@
-from decimal import Decimal
-from django.db import transaction
 from rest_framework import serializers
 from apps.inventory.models import (
     Category,
@@ -11,8 +9,10 @@ from apps.inventory.models import (
     StockInItem,
     StockMovement,
     Supplier,
+    SupplierPayment,
     Unit,
 )
+from apps.inventory.services import count_product, create_product, create_stock_in, log_price_change
 
 
 class CategorySerializer(serializers.ModelSerializer):
@@ -30,7 +30,8 @@ class UnitSerializer(serializers.ModelSerializer):
 class SupplierSerializer(serializers.ModelSerializer):
     class Meta:
         model = Supplier
-        fields = ["id", "client_uuid", "name", "phone", "company", "note", "sync_version", "updated_at"]
+        fields = ["id", "client_uuid", "name", "phone", "company", "note", "balance", "sync_version", "updated_at"]
+        read_only_fields = ["balance"]
 
 
 class ProductUnitConversionSerializer(serializers.ModelSerializer):
@@ -72,6 +73,9 @@ class ProductSerializer(serializers.ModelSerializer):
     base_unit_name = serializers.CharField(source="base_unit.short_name", read_only=True)
     conversions = ProductUnitConversionSerializer(source="unit_conversions", many=True, read_only=True)
     is_low_stock = serializers.SerializerMethodField()
+    stock_qty = serializers.DecimalField(max_digits=14, decimal_places=3, required=False, min_value=0)
+    cost_price = serializers.DecimalField(max_digits=14, decimal_places=2, required=False, min_value=0)
+    sell_price = serializers.DecimalField(max_digits=14, decimal_places=2, required=False, min_value=0)
 
     class Meta:
         model = Product
@@ -86,6 +90,7 @@ class ProductSerializer(serializers.ModelSerializer):
             "base_unit_name",
             "cost_price",
             "sell_price",
+            "wholesale_price",
             "stock_qty",
             "min_stock",
             "is_low_stock",
@@ -107,21 +112,36 @@ class ProductSerializer(serializers.ModelSerializer):
                 data["cost_price"] = None
         return data
 
+    def _user(self):
+        request = self.context.get("request")
+        return request.user if request and request.user.is_authenticated else None
+
+    def validate_barcode(self, value):
+        value = value.strip()
+        user = self._user()
+        if value and user and user.shop_id:
+            clash = Product.objects.filter(shop_id=user.shop_id, barcode=value, is_deleted=False)
+            if self.instance:
+                clash = clash.exclude(pk=self.instance.pk)
+            if clash.exists():
+                raise serializers.ValidationError("Bu shtrix-kod boshqa mahsulotga biriktirilgan.")
+        return value
+
+    def create(self, validated_data):
+        return create_product(user=self._user(), initial_stock=validated_data.pop("stock_qty", 0), **validated_data)
+
     def update(self, instance, validated_data):
-        old_cost = instance.cost_price
-        old_sell = instance.sell_price
+        # Qoldiq faqat kirim, savdo yoki inventarizatsiya orqali o'zgaradi
+        validated_data.pop("stock_qty", None)
+        if instance.base_unit_id != getattr(validated_data.get("base_unit"), "id", instance.base_unit_id):
+            if instance.stock_movements.exists():
+                raise serializers.ValidationError({"base_unit": "Harakati bor mahsulotning asosiy birligini o'zgartirib bo'lmaydi."})
+        user = self._user()
+        if user and user.role == "EMPLOYEE" and not user.can_view_cost_price:
+            validated_data.pop("cost_price", None)
+        old_cost, old_sell = instance.cost_price, instance.sell_price
         updated = super().update(instance, validated_data)
-        if updated.cost_price != old_cost or updated.sell_price != old_sell:
-            request = self.context.get("request")
-            PriceHistory.objects.create(
-                shop=updated.shop,
-                product=updated,
-                old_cost_price=old_cost,
-                new_cost_price=updated.cost_price,
-                old_sell_price=old_sell,
-                new_sell_price=updated.sell_price,
-                changed_by=request.user if request and request.user.is_authenticated else None,
-            )
+        log_price_change(updated, old_cost, old_sell, user)
         return updated
 
 
@@ -169,6 +189,8 @@ class StockInSerializer(serializers.ModelSerializer):
     received_by_name = serializers.CharField(source="received_by.full_name", read_only=True, default="")
     items = StockInItemSerializer(many=True, read_only=True)
     items_input = StockInItemInputSerializer(many=True, write_only=True)
+    paid_amount = serializers.DecimalField(max_digits=14, decimal_places=2, required=False, allow_null=True, min_value=0)
+    payment_method = serializers.ChoiceField(choices=["CASH", "CARD"], write_only=True, required=False)
 
     class Meta:
         model = StockIn
@@ -178,82 +200,28 @@ class StockInSerializer(serializers.ModelSerializer):
             "supplier",
             "supplier_name",
             "total_cost",
+            "paid_amount",
+            "debt_amount",
+            "payment_method",
+            "occurred_at",
             "note",
             "received_by_name",
             "items",
             "items_input",
             "created_at",
         ]
-        read_only_fields = ["total_cost"]
+        read_only_fields = ["total_cost", "debt_amount"]
 
-    @transaction.atomic
     def create(self, validated_data):
-        items_data = validated_data.pop("items_input", [])
-        if not items_data:
-            raise serializers.ValidationError({"items_input": "Kamida bitta mahsulot kiriting."})
-        request = self.context.get("request")
-        shop = validated_data.get("shop") or request.user.shop
-        user = request.user if request and request.user.is_authenticated else None
+        return create_stock_in(user=self.context["request"].user, items=validated_data.pop("items_input"), **validated_data)
 
-        stock_in = StockIn.objects.create(
-            shop=shop,
-            supplier=validated_data.get("supplier"),
-            note=validated_data.get("note", ""),
-            received_by=user,
-            client_uuid=validated_data.get("client_uuid") if validated_data.get("client_uuid") else StockIn._meta.get_field("client_uuid").default(),
-        )
-        total_cost = Decimal("0")
-        for item in items_data:
-            product = item["product"]
-            if product.shop_id != shop.id:
-                raise serializers.ValidationError("Boshqa do'kon mahsulotiga kirim qilib bo'lmaydi.")
-            unit = item.get("unit") or product.base_unit
-            qty = Decimal(str(item["quantity"]))
-            unit_cost = Decimal(str(item["unit_cost"]))
-            base_qty = product.convert_to_base_qty(qty, unit)
-            subtotal = qty * unit_cost
-            total_cost += subtotal
 
-            StockInItem.objects.create(
-                shop=shop,
-                stock_in=stock_in,
-                product=product,
-                unit=unit,
-                quantity=qty,
-                base_quantity=base_qty,
-                unit_cost=unit_cost,
-                subtotal=subtotal,
-            )
-            StockMovement.record(
-                shop=shop,
-                product=product,
-                movement_type="STOCK_IN",
-                delta_qty_base=base_qty,
-                unit=unit,
-                input_qty=qty,
-                reference_id=f"STOCKIN-{stock_in.id}",
-                note=validated_data.get("note", "Kirim"),
-                created_by=user,
-            )
-            # Update latest cost price per base unit
-            if base_qty > 0:
-                new_base_cost = (subtotal / base_qty).quantize(Decimal("0.01"))
-                if new_base_cost != product.cost_price:
-                    PriceHistory.objects.create(
-                        shop=shop,
-                        product=product,
-                        old_cost_price=product.cost_price,
-                        new_cost_price=new_base_cost,
-                        old_sell_price=product.sell_price,
-                        new_sell_price=product.sell_price,
-                        changed_by=user,
-                    )
-                    product.cost_price = new_base_cost
-                    product.save(update_fields=["cost_price", "sync_version", "updated_at"])
+class SupplierPaymentSerializer(serializers.ModelSerializer):
+    created_by_name = serializers.CharField(source="created_by.full_name", read_only=True, default="")
 
-        stock_in.total_cost = total_cost
-        stock_in.save(update_fields=["total_cost", "sync_version", "updated_at"])
-        return stock_in
+    class Meta:
+        model = SupplierPayment
+        fields = ["id", "supplier", "amount", "payment_method", "note", "paid_at", "created_by_name"]
 
 
 class InventoryCountSerializer(serializers.ModelSerializer):
@@ -276,35 +244,10 @@ class InventoryCountSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["system_qty", "difference_qty"]
 
-    @transaction.atomic
     def create(self, validated_data):
-        request = self.context.get("request")
-        shop = validated_data.get("shop") or request.user.shop
-        user = request.user if request and request.user.is_authenticated else None
-        product = validated_data["product"]
-        actual_qty = Decimal(str(validated_data["actual_qty"]))
-        system_qty = product.stock_qty
-        diff = actual_qty - system_qty
-
-        inv = InventoryCount.objects.create(
-            shop=shop,
-            product=product,
-            system_qty=system_qty,
-            actual_qty=actual_qty,
-            difference_qty=diff,
+        return count_product(
+            product=validated_data["product"],
+            user=self.context["request"].user,
+            actual_qty=validated_data["actual_qty"],
             note=validated_data.get("note", ""),
-            counted_by=user,
         )
-        if diff != 0:
-            StockMovement.record(
-                shop=shop,
-                product=product,
-                movement_type="ADJUSTMENT",
-                delta_qty_base=diff,
-                unit=product.base_unit,
-                input_qty=abs(diff),
-                reference_id=f"INV-{inv.id}",
-                note=validated_data.get("note", "Inventarizatsiya tuzatishi"),
-                created_by=user,
-            )
-        return inv

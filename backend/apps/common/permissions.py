@@ -1,5 +1,12 @@
 from rest_framework import permissions
 
+BLOCKED_MESSAGE = "Do'kon faol emas yoki foydalanuvchi do'konga biriktirilmagan."
+EXPIRED_MESSAGE = "Obuna muddati tugagan. Ma'lumotlarni ko'rish mumkin, yangi amallar uchun obunani uzaytiring."
+
+
+def user_can(user, perm_field: str) -> bool:
+    return user.role in ("SUPER_ADMIN", "SHOP_OWNER") or bool(getattr(user, perm_field, False))
+
 
 class IsSuperAdmin(permissions.BasePermission):
     def has_permission(self, request, view):
@@ -7,7 +14,9 @@ class IsSuperAdmin(permissions.BasePermission):
 
 
 class IsActiveShopMember(permissions.BasePermission):
-    message = "Do'kon faol emas yoki foydalanuvchi do'konga biriktirilmagan."
+    """Faol do'kon a'zosi. Obuna tugagan bo'lsa faqat o'qishga ruxsat beriladi."""
+
+    message = BLOCKED_MESSAGE
 
     def has_permission(self, request, view):
         user = request.user
@@ -15,35 +24,32 @@ class IsActiveShopMember(permissions.BasePermission):
             return False
         if user.role == "SUPER_ADMIN":
             return True
-        return bool(user.shop_id and user.shop and user.shop.is_active)
-
-
-class IsShopOwnerOrSuperAdmin(permissions.BasePermission):
-    message = "Faqat do'kon egasi ushbu amalni bajara oladi."
-
-    def has_permission(self, request, view):
-        user = request.user
-        if not user or not user.is_authenticated:
+        if not (user.shop_id and user.shop.is_active):
             return False
-        if user.role == "SUPER_ADMIN":
-            return True
-        return bool(user.role == "SHOP_OWNER" and user.shop_id and user.shop.is_active)
+        if request.method not in permissions.SAFE_METHODS and user.shop.is_subscription_expired:
+            self.message = EXPIRED_MESSAGE
+            return False
+        return True
 
 
-def make_employee_permission(perm_field: str):
-    class EmployeePermission(permissions.BasePermission):
-        message = "Sizda ushbu bo'lim uchun ruxsat mavjud emas."
+class IsShopOwnerOrSuperAdmin(IsActiveShopMember):
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        self.message = "Faqat do'kon egasi ushbu amalni bajara oladi."
+        return request.user.role in ("SUPER_ADMIN", "SHOP_OWNER")
 
+
+def make_employee_permission(perm_field: str, restrict_read: bool = False):
+    """restrict_read=True bo'lsa, ruxsatsiz xodim ma'lumotni ko'ra ham olmaydi."""
+
+    class EmployeePermission(IsActiveShopMember):
         def has_permission(self, request, view):
-            user = request.user
-            if not user or not user.is_authenticated:
+            if not super().has_permission(request, view):
                 return False
-            if user.role in ("SUPER_ADMIN", "SHOP_OWNER"):
-                return user.role == "SUPER_ADMIN" or (user.shop_id and user.shop.is_active)
-            if not (user.shop_id and user.shop.is_active):
-                return False
-            if request.method in permissions.SAFE_METHODS:
+            self.message = "Sizda ushbu bo'lim uchun ruxsat mavjud emas."
+            if request.method in permissions.SAFE_METHODS and not restrict_read:
                 return True
-            return bool(getattr(user, perm_field, False))
+            return user_can(request.user, perm_field)
 
     return EmployeePermission
