@@ -36,7 +36,7 @@ export function useGsapStagger(deps: unknown[] = []) {
 
   useEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
+    if (!el?.querySelector(".gsap-item")) return;
     const ctx = gsap.context(() => {
       gsap.fromTo(
         ".gsap-item",
@@ -46,7 +46,7 @@ export function useGsapStagger(deps: unknown[] = []) {
           opacity: 1,
           scale: 1,
           duration: 0.45,
-          stagger: 0.05,
+          stagger: { amount: 0.25 },
           ease: "power3.out",
           clearProps: "transform",
         }

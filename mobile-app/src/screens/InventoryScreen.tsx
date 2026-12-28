@@ -1,152 +1,99 @@
-import { useEffect, useState } from "react";
-import { MapPin, PackagePlus, Plus, Search, ArrowDownToLine, X } from "lucide-react";
-import { db, enqueueOp, makeUuid, type LocalProduct, type LocalUnit } from "../lib/db";
-import { formatUZS } from "../lib/sync";
-import { useGsapStagger } from "../lib/motion";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDownToLine, FileUp, MapPin, PackagePlus, Pencil, ScanLine, Trash2 } from "lucide-react";
+import { db, enqueueOp, makeUuid, type LocalCategory, type LocalProduct, type LocalSupplier, type LocalUnit } from "../lib/db";
+import { api, apiRaw } from "../lib/api";
+import { can, type AuthUser } from "../lib/sync";
+import { saveBlob } from "../lib/files";
+import { formatUZS, parseNum, round2, round3 } from "../lib/util";
+import { Btn, cardCls, Chip, Empty, Field, inputCls, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
+import Scanner from "../components/Scanner";
 
 interface Props {
+  user: AuthUser;
   onDataChanged: () => void;
   refreshTick: number;
-  canViewCost: boolean;
 }
 
-export default function InventoryScreen({ onDataChanged, refreshTick, canViewCost }: Props) {
+export default function InventoryScreen({ user, onDataChanged, refreshTick }: Props) {
   const [products, setProducts] = useState<LocalProduct[]>([]);
   const [units, setUnits] = useState<LocalUnit[]>([]);
+  const [categories, setCategories] = useState<LocalCategory[]>([]);
   const [query, setQuery] = useState("");
-  const [showAdd, setShowAdd] = useState(false);
-  const [stockInProd, setStockInProd] = useState<LocalProduct | null>(null);
+  const [lowOnly, setLowOnly] = useState(false);
+  const [category, setCategory] = useState<number | null>(null);
+  const [editing, setEditing] = useState<LocalProduct | "new" | null>(null);
+  const [stockIn, setStockIn] = useState<LocalProduct | "empty" | null>(null);
+  const [importing, setImporting] = useState(false);
 
-  const [form, setForm] = useState({
-    name: "",
-    barcode: "",
-    warehouse_location: "",
-    base_unit_name: "dona",
-    cost_price: "",
-    sell_price: "",
-    stock_qty: "0",
-    min_stock: "5",
-  });
-
-  const [inQty, setInQty] = useState("10");
-  const [inCost, setInCost] = useState("");
-  const [inNote, setInNote] = useState("");
-
-  const ref = useGsapStagger([refreshTick]);
+  const canManage = can(user, "can_manage_products");
+  const canStockIn = can(user, "can_stock_in");
+  const canCost = can(user, "can_view_cost_price");
 
   useEffect(() => {
-    Promise.all([db.products.orderBy("name").toArray(), db.units.toArray()]).then(([p, u]) => {
+    Promise.all([db.products.orderBy("name").toArray(), db.units.toArray(), db.categories.orderBy("name").toArray()]).then(([p, u, c]) => {
       setProducts(p);
       setUnits(u);
+      setCategories(c);
     });
   }, [refreshTick]);
 
-  const filtered = products.filter((p) => {
-    const q = query.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      p.name.toLowerCase().includes(q) ||
-      p.warehouse_location.toLowerCase().includes(q) ||
-      p.barcode.toLowerCase().includes(q)
+  const filtered = useMemo(() => {
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return products.filter(
+      (p) =>
+        (!lowOnly || p.stock_qty <= p.min_stock) &&
+        (category === null || p.category_id === category) &&
+        words.every((w) => `${p.name} ${p.barcode} ${p.warehouse_location}`.toLowerCase().includes(w))
     );
-  });
+  }, [products, query, lowOnly, category]);
+  const { shown, more } = useLimited(filtered, `${query}${lowOnly}${category}`);
 
-  async function handleAddProduct(e: React.FormEvent) {
-    e.preventDefault();
-    const clientUuid = makeUuid();
-    const unitObj = units.find((u) => u.short_name === form.base_unit_name);
-    const prod: LocalProduct = {
-      client_uuid: clientUuid,
-      name: form.name.trim(),
-      barcode: form.barcode.trim(),
-      base_unit_id: unitObj?.id,
-      base_unit_name: form.base_unit_name,
-      cost_price: Number(form.cost_price) || 0,
-      sell_price: Number(form.sell_price) || 0,
-      stock_qty: Number(form.stock_qty) || 0,
-      min_stock: Number(form.min_stock) || 5,
-      warehouse_location: form.warehouse_location.trim(),
-      conversions: [],
-      updated_at: new Date().toISOString(),
-    };
-    await db.products.put(prod);
-    await enqueueOp(clientUuid, "product_upsert", {
-      name: prod.name,
-      barcode: prod.barcode,
-      base_unit_id: unitObj?.id,
-      base_unit_uuid: unitObj?.client_uuid,
-      cost_price: prod.cost_price,
-      sell_price: prod.sell_price,
-      initial_stock_qty: prod.stock_qty,
-      min_stock: prod.min_stock,
-      warehouse_location: prod.warehouse_location,
-    });
-    setShowAdd(false);
-    setForm({ name: "", barcode: "", warehouse_location: "", base_unit_name: "dona", cost_price: "", sell_price: "", stock_qty: "0", min_stock: "5" });
+  const done = () => {
+    setEditing(null);
+    setStockIn(null);
+    setImporting(false);
     onDataChanged();
-  }
-
-  async function handleStockIn(e: React.FormEvent) {
-    e.preventDefault();
-    if (!stockInProd) return;
-    const qty = Number(inQty) || 0;
-    const cost = Number(inCost) || stockInProd.cost_price || 0;
-    if (qty <= 0) return;
-
-    const opUuid = makeUuid();
-    await db.products.update(stockInProd.client_uuid, {
-      stock_qty: Number((stockInProd.stock_qty + qty).toFixed(3)),
-      cost_price: cost,
-    });
-    await enqueueOp(opUuid, "stock_in_create", {
-      note: inNote || "Kirim",
-      items: [
-        {
-          product_id: stockInProd.id,
-          product_uuid: stockInProd.client_uuid,
-          unit_id: stockInProd.base_unit_id,
-          quantity: qty,
-          unit_cost: cost,
-        },
-      ],
-    });
-    setStockInProd(null);
-    setInQty("10");
-    setInCost("");
-    setInNote("");
-    onDataChanged();
-  }
+  };
 
   return (
-    <div ref={ref} className="p-4 pb-28 space-y-3">
-      <div className="flex gap-2">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Mahsulot yoki joy (A-01)..."
-            className="w-full pl-10 pr-3 py-3 rounded-2xl bg-white border border-slate-200 text-sm"
-          />
-        </div>
-        <button
-          onClick={() => setShowAdd(true)}
-          className="px-4 rounded-2xl bg-blue-600 text-white font-semibold text-sm flex items-center gap-1.5 shrink-0"
-        >
-          <Plus className="w-4 h-4" /> Qo&apos;shish
-        </button>
+    <div className="p-4 pb-28 space-y-3">
+      <SearchBox value={query} onChange={setQuery} placeholder="Mahsulot, shtrix-kod yoki joy (A-01)..." />
+      <div className="flex flex-wrap gap-2">
+        {canManage && (
+          <Btn small onClick={() => setEditing("new")}>
+            <PackagePlus className="w-4 h-4" /> Yangi mahsulot
+          </Btn>
+        )}
+        {canStockIn && (
+          <Btn small tone="green" onClick={() => setStockIn("empty")}>
+            <ArrowDownToLine className="w-4 h-4" /> Kirim hujjati
+          </Btn>
+        )}
+        {canManage && (
+          <Btn small tone="gray" onClick={() => setImporting(true)}>
+            <FileUp className="w-4 h-4" /> Exceldan yuklash
+          </Btn>
+        )}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Chip active={lowOnly} onClick={() => setLowOnly(!lowOnly)}>
+          Kam qolgan ({products.filter((p) => p.stock_qty <= p.min_stock).length})
+        </Chip>
+        {categories.map((c) => (
+          <Chip key={c.client_uuid} active={category === c.id} onClick={() => setCategory(category === c.id ? null : c.id)}>
+            {c.name}
+          </Chip>
+        ))}
       </div>
 
-      <div className="space-y-2.5">
-        {filtered.map((p) => {
+      {filtered.length === 0 && <Empty>Mahsulot topilmadi</Empty>}
+      <div className="grid gap-2.5 lg:grid-cols-2 xl:grid-cols-3">
+        {shown.map((p) => {
           const low = p.stock_qty <= p.min_stock;
           return (
-            <div
-              key={p.client_uuid}
-              className="gsap-item bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm space-y-2.5"
-            >
+            <div key={p.client_uuid} className={`${cardCls} space-y-2.5`}>
               <div className="flex items-start justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <div className="text-sm font-bold text-slate-900">{p.name}</div>
                   <div className="flex flex-wrap items-center gap-2 mt-1">
                     {p.warehouse_location && (
@@ -154,105 +101,505 @@ export default function InventoryScreen({ onDataChanged, refreshTick, canViewCos
                         <MapPin className="w-3 h-3" /> {p.warehouse_location}
                       </span>
                     )}
-                    {p.barcode && (
-                      <span className="text-[11px] font-mono text-slate-400">#{p.barcode}</span>
-                    )}
+                    {p.barcode && <span className="text-[11px] font-mono text-slate-400">#{p.barcode}</span>}
                   </div>
                 </div>
-                <span
-                  className={`px-2.5 py-1 rounded-xl text-xs font-bold shrink-0 ${
-                    low ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"
-                  }`}
-                >
+                <span className={`px-2.5 py-1 rounded-xl text-xs font-bold shrink-0 ${low ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}`}>
                   {p.stock_qty} {p.base_unit_name}
                 </span>
               </div>
-
-              <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
                 <div className="text-xs text-slate-500">
                   Sotish: <b className="text-slate-900">{formatUZS(p.sell_price)}</b>
-                  {canViewCost && p.cost_price !== null && (
-                    <span className="ml-2">· Kelish: {formatUZS(p.cost_price)}</span>
+                  {canCost && p.cost_price !== null && <div>Kelish: {formatUZS(p.cost_price)}</div>}
+                </div>
+                <div className="flex gap-1.5 shrink-0">
+                  {canManage && (
+                    <Btn small tone="gray" aria-label="Tahrirlash" onClick={() => setEditing(p)}>
+                      <Pencil className="w-3.5 h-3.5" />
+                    </Btn>
+                  )}
+                  {canStockIn && (
+                    <Btn small tone="gray" className="!text-emerald-700 !bg-emerald-50" onClick={() => setStockIn(p)}>
+                      Kirim
+                    </Btn>
                   )}
                 </div>
-                <button
-                  onClick={() => {
-                    setStockInProd(p);
-                    setInCost(String(p.cost_price ?? 0));
-                  }}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-bold"
-                >
-                  <ArrowDownToLine className="w-3.5 h-3.5" /> Kirim
-                </button>
               </div>
             </div>
           );
         })}
       </div>
+      {more}
 
-      {/* Add Product Modal */}
-      {showAdd && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-end justify-center">
-          <form onSubmit={handleAddProduct} className="w-full max-w-[480px] bg-white rounded-t-3xl p-5 space-y-3 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold flex items-center gap-2">
-                <PackagePlus className="w-5 h-5 text-blue-600" /> Yangi mahsulot
-              </h3>
-              <button type="button" onClick={() => setShowAdd(false)} className="p-2 rounded-full bg-slate-100">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Mahsulot nomi (masalan: Petlya GTV)" className="w-full px-3.5 py-2.5 rounded-xl border text-sm" />
-            <div className="grid grid-cols-2 gap-2.5">
-              <input value={form.warehouse_location} onChange={(e) => setForm({ ...form, warehouse_location: e.target.value })} placeholder="Ombordagi joyi (A-01)" className="w-full px-3.5 py-2.5 rounded-xl border text-sm" />
-              <select value={form.base_unit_name} onChange={(e) => setForm({ ...form, base_unit_name: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border text-sm">
-                {(units.length ? units.map((u) => u.short_name) : ["dona", "kg", "pachka", "quti", "m", "l"]).map((u) => (
-                  <option key={u} value={u}>{u}</option>
+      {editing && (
+        <ProductSheet product={editing === "new" ? null : editing} units={units} categories={categories} canCost={canCost} onClose={() => setEditing(null)} onDone={done} />
+      )}
+      {stockIn && <StockInSheet initial={stockIn === "empty" ? null : stockIn} products={products} canPay={can(user, "can_manage_expenses")} onClose={() => setStockIn(null)} onDone={done} />}
+      {importing && <ImportSheet onClose={() => setImporting(false)} onDone={onDataChanged} />}
+    </div>
+  );
+}
+
+interface ProductSheetProps {
+  product: LocalProduct | null;
+  units: LocalUnit[];
+  categories: LocalCategory[];
+  canCost: boolean;
+  onClose: () => void;
+  onDone: () => void;
+}
+
+function ProductSheet({ product, units, categories, canCost, onClose, onDone }: ProductSheetProps) {
+  const [form, setForm] = useState({
+    name: product?.name ?? "",
+    barcode: product?.barcode ?? "",
+    warehouse_location: product?.warehouse_location ?? "",
+    unit: product?.base_unit_name ?? "dona",
+    category: product?.category_id ? String(product.category_id) : "",
+    cost_price: product?.cost_price != null ? String(product.cost_price) : "",
+    sell_price: product ? String(product.sell_price) : "",
+    wholesale_price: product?.wholesale_price != null ? String(product.wholesale_price) : "",
+    stock_qty: "",
+    min_stock: String(product?.min_stock ?? 5),
+  });
+  const [scanning, setScanning] = useState(false);
+  const { busy, run } = useBusy();
+  const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value });
+
+  async function pickCategory(value: string) {
+    if (value !== "new") return setForm({ ...form, category: value });
+    const name = window.prompt("Yangi kategoriya nomi")?.trim();
+    if (!name) return;
+    run(async () => {
+      const created = await api<LocalCategory>("/inventory/categories/", "POST", { name });
+      await db.categories.put({ client_uuid: created.client_uuid, id: created.id, name: created.name });
+      categories.push(created);
+      setForm((f) => ({ ...f, category: String(created.id) }));
+    });
+  }
+
+  const save = () =>
+    run(async () => {
+      const name = form.name.trim();
+      if (!name) throw new Error("Mahsulot nomini kiriting");
+      if (parseNum(form.sell_price) <= 0) throw new Error("Sotish narxini kiriting");
+      const wholesale = form.wholesale_price.trim() ? parseNum(form.wholesale_price) : null;
+      if (product) {
+        if (!product.id) throw new Error("Mahsulot hali sinxronlanmagan. Internetga ulaning.");
+        await api(`/inventory/products/${product.id}/`, "PATCH", {
+          name,
+          barcode: form.barcode.trim(),
+          warehouse_location: form.warehouse_location.trim(),
+          category: form.category ? Number(form.category) : null,
+          sell_price: parseNum(form.sell_price),
+          wholesale_price: wholesale,
+          min_stock: parseNum(form.min_stock),
+          ...(canCost ? { cost_price: parseNum(form.cost_price) } : {}),
+        });
+      } else {
+        const unit = units.find((u) => u.short_name === form.unit);
+        const uuid = makeUuid();
+        const row: LocalProduct = {
+          client_uuid: uuid,
+          name,
+          barcode: form.barcode.trim(),
+          category_id: form.category ? Number(form.category) : null,
+          base_unit_id: unit?.id,
+          base_unit_name: form.unit,
+          cost_price: parseNum(form.cost_price),
+          sell_price: parseNum(form.sell_price),
+          wholesale_price: wholesale,
+          stock_qty: parseNum(form.stock_qty),
+          min_stock: parseNum(form.min_stock),
+          warehouse_location: form.warehouse_location.trim(),
+          conversions: [],
+          updated_at: new Date().toISOString(),
+        };
+        if (row.barcode && (await db.products.where("barcode").equals(row.barcode).count())) throw new Error("Bu shtrix-kod boshqa mahsulotda bor");
+        await db.transaction("rw", [db.products, db.sync_queue], async () => {
+          await db.products.add(row);
+          await enqueueOp(uuid, "product_upsert", {
+            name, barcode: row.barcode, category_id: row.category_id, base_unit_id: unit?.id, base_unit_uuid: unit?.client_uuid,
+            cost_price: row.cost_price, sell_price: row.sell_price, wholesale_price: wholesale, initial_stock_qty: row.stock_qty,
+            min_stock: row.min_stock, warehouse_location: row.warehouse_location,
+          });
+        });
+      }
+      toast("Mahsulot saqlandi");
+      onDone();
+    });
+
+  const adjust = (kind: "count" | "write-off") => {
+    const raw = window.prompt(
+      kind === "count" ? `Haqiqiy sanalgan qoldiq (${product!.base_unit_name}). Tizimda: ${product!.stock_qty}` : `Hisobdan chiqariladigan miqdor (${product!.base_unit_name})`
+    );
+    if (raw === null || raw.trim() === "") return;
+    const value = parseNum(raw);
+    const note = window.prompt("Izoh (masalan: yirtilgan, sanoq)") ?? "";
+    run(async () => {
+      if (kind === "count") await api("/inventory/inventory-counts/", "POST", { product: product!.id, actual_qty: value, note });
+      else await api(`/inventory/products/${product!.id}/write-off/`, "POST", { quantity: value, note });
+      toast("Qoldiq yangilandi");
+      onDone();
+    });
+  };
+
+  const remove = () => {
+    if (!window.confirm(`"${product!.name}" o'chirilsinmi? Savdo tarixi saqlanadi.`)) return;
+    run(async () => {
+      await api(`/inventory/products/${product!.id}/`, "DELETE");
+      toast("Mahsulot o'chirildi");
+      onDone();
+    });
+  };
+
+  return (
+    <Sheet title={product ? "Mahsulotni tahrirlash" : "Yangi mahsulot"} onClose={onClose}>
+      <Field label="Nomi">
+        <input value={form.name} onChange={set("name")} placeholder="Masalan: Petlya GTV" className={inputCls} />
+      </Field>
+      <div className="grid grid-cols-2 gap-2.5">
+        <Field label="Shtrix-kod">
+          <div className="flex gap-1.5">
+            <input value={form.barcode} onChange={set("barcode")} className={inputCls} />
+            <button type="button" aria-label="Skanerlash" onClick={() => setScanning(true)} className="px-2.5 rounded-xl bg-slate-900 text-white">
+              <ScanLine className="w-4 h-4" />
+            </button>
+          </div>
+        </Field>
+        <Field label="Ombordagi joyi">
+          <input value={form.warehouse_location} onChange={set("warehouse_location")} placeholder="A-01" className={inputCls} />
+        </Field>
+        <Field label="Asosiy birlik">
+          <select value={form.unit} onChange={set("unit")} disabled={Boolean(product)} className={inputCls}>
+            {units.map((u) => (
+              <option key={u.client_uuid} value={u.short_name}>
+                {u.name} ({u.short_name})
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Kategoriya">
+          <select value={form.category} onChange={(e) => pickCategory(e.target.value)} className={inputCls}>
+            <option value="">Tanlanmagan</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+            <option value="new">+ Yangi kategoriya...</option>
+          </select>
+        </Field>
+        {(canCost || !product) && (
+          <Field label="Kelish narxi">
+            <NumInput value={form.cost_price} onChange={set("cost_price")} />
+          </Field>
+        )}
+        <Field label="Sotish narxi">
+          <NumInput value={form.sell_price} onChange={set("sell_price")} />
+        </Field>
+        <Field label="Ulgurji narx (ixtiyoriy)">
+          <NumInput value={form.wholesale_price} onChange={set("wholesale_price")} />
+        </Field>
+        <Field label="Minimal qoldiq">
+          <NumInput value={form.min_stock} onChange={set("min_stock")} />
+        </Field>
+        {!product && (
+          <Field label="Boshlang'ich qoldiq">
+            <NumInput value={form.stock_qty} onChange={set("stock_qty")} placeholder="0" />
+          </Field>
+        )}
+      </div>
+      <Btn disabled={busy} onClick={save}>
+        {busy ? "Saqlanmoqda..." : "Saqlash"}
+      </Btn>
+      {product?.id && (
+        <>
+          <Conversions product={product} units={units} onDone={onDone} />
+          <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100">
+            <Btn small tone="gray" onClick={() => adjust("count")}>
+              Sanoq
+            </Btn>
+            <Btn small tone="gray" onClick={() => adjust("write-off")}>
+              Hisobdan chiqarish
+            </Btn>
+            <Btn small tone="red" onClick={remove}>
+              O&apos;chirish
+            </Btn>
+          </div>
+        </>
+      )}
+      {scanning && (
+        <Scanner
+          onClose={() => setScanning(false)}
+          onCode={(code) => {
+            setScanning(false);
+            setForm((f) => ({ ...f, barcode: code }));
+          }}
+        />
+      )}
+    </Sheet>
+  );
+}
+
+function Conversions({ product, units, onDone }: { product: LocalProduct; units: LocalUnit[]; onDone: () => void }) {
+  const options = units.filter((u) => u.id && u.id !== product.base_unit_id);
+  const [unit, setUnit] = useState("");
+  const [mult, setMult] = useState("");
+  const [price, setPrice] = useState("");
+  const { busy, run } = useBusy();
+
+  const add = () =>
+    run(async () => {
+      if (!unit || parseNum(mult) <= 0) throw new Error("Birlik va miqdorni kiriting");
+      await api(`/inventory/products/${product.id}/add-conversion/`, "POST", {
+        from_unit: Number(unit),
+        multiplier_to_base: parseNum(mult),
+        sell_price_override: price.trim() ? parseNum(price) : null,
+      });
+      toast("Birlik qo'shildi");
+      onDone();
+    });
+
+  return (
+    <div className="pt-3 border-t border-slate-100 space-y-2">
+      <div className="text-xs font-bold text-slate-500">Qo&apos;shimcha birliklar (pachka, quti...)</div>
+      {product.conversions.map((c) => (
+        <div key={c.from_unit} className="flex items-center justify-between text-sm bg-slate-50 rounded-xl px-3 py-2">
+          <span>
+            1 {c.from_unit_name} = {c.multiplier_to_base} {product.base_unit_name} ·{" "}
+            {formatUZS(c.sell_price_override ?? c.multiplier_to_base * product.sell_price)}
+          </span>
+          <button
+            type="button"
+            aria-label="Birlikni o'chirish"
+            onClick={() =>
+              run(async () => {
+                await api(`/inventory/products/${product.id}/remove-conversion/`, "POST", { id: c.id });
+                onDone();
+              })
+            }
+            className="text-rose-500"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
+      ))}
+      <div className="grid grid-cols-3 gap-2">
+        <select aria-label="Birlik" value={unit} onChange={(e) => setUnit(e.target.value)} className={inputCls}>
+          <option value="">Birlik</option>
+          {options.map((u) => (
+            <option key={u.id} value={u.id}>
+              {u.short_name}
+            </option>
+          ))}
+        </select>
+        <NumInput value={mult} onChange={(e) => setMult(e.target.value)} placeholder={`Nechta ${product.base_unit_name}`} />
+        <NumInput value={price} onChange={(e) => setPrice(e.target.value)} placeholder="Narxi" />
+      </div>
+      <Btn small tone="gray" disabled={busy} onClick={add}>
+        Birlik qo&apos;shish
+      </Btn>
+    </div>
+  );
+}
+
+interface InLine {
+  uuid: string;
+  unit: string;
+  qty: string;
+  cost: string;
+}
+
+function StockInSheet({ initial, products, canPay, onClose, onDone }: { initial: LocalProduct | null; products: LocalProduct[]; canPay: boolean; onClose: () => void; onDone: () => void }) {
+  const newLine = (p: LocalProduct): InLine => ({ uuid: p.client_uuid, unit: p.base_unit_name, qty: "1", cost: p.cost_price ? String(p.cost_price) : "" });
+  const [rows, setRows] = useState<InLine[]>(initial ? [newLine(initial)] : []);
+  const [search, setSearch] = useState("");
+  const [suppliers, setSuppliers] = useState<LocalSupplier[]>([]);
+  const [supplier, setSupplier] = useState("");
+  const [track, setTrack] = useState(canPay);
+  const [paid, setPaid] = useState<string | null>(null);
+  const [method, setMethod] = useState<"CASH" | "CARD">("CASH");
+  const [note, setNote] = useState("");
+  const { busy, run } = useBusy();
+
+  useEffect(() => {
+    db.suppliers.orderBy("name").toArray().then(setSuppliers);
+  }, []);
+
+  const lines = rows.map((r) => {
+    const product = products.find((p) => p.client_uuid === r.uuid)!;
+    const conv = product.conversions.find((c) => c.from_unit_name === r.unit);
+    return { ...r, product, unitId: conv?.from_unit ?? product.base_unit_id, multiplier: conv?.multiplier_to_base ?? 1, qtyNum: parseNum(r.qty), costNum: parseNum(r.cost) };
+  });
+  const total = round2(lines.reduce((s, l) => s + l.qtyNum * l.costNum, 0));
+  const paidNum = paid === null ? total : parseNum(paid);
+  const matches = search.trim()
+    ? products.filter((p) => `${p.name} ${p.barcode}`.toLowerCase().includes(search.trim().toLowerCase()) && !rows.some((r) => r.uuid === p.client_uuid)).slice(0, 6)
+    : [];
+  const patch = (i: number, value: Partial<InLine>) => setRows(rows.map((r, n) => (n === i ? { ...r, ...value } : r)));
+
+  const save = () =>
+    run(async () => {
+      if (!lines.length || lines.some((l) => l.qtyNum <= 0 || l.costNum <= 0)) throw new Error("Har bir tovar uchun miqdor va kelish narxini kiriting");
+      if (track && paidNum > total) throw new Error("To'langan summa jamidan katta");
+      if (track && paidNum < total && !supplier) throw new Error("Qarzga olingan bo'lsa ta'minotchini tanlang");
+      const stock: Record<string, number> = {};
+      for (const l of lines) stock[l.uuid] = round3((stock[l.uuid] || 0) + l.qtyNum * l.multiplier);
+      await db.transaction("rw", [db.products, db.sync_queue], async () => {
+        for (const l of lines) {
+          const current = await db.products.get(l.uuid);
+          if (!current) continue;
+          await db.products.update(l.uuid, {
+            stock_qty: round3(current.stock_qty + l.qtyNum * l.multiplier),
+            ...(current.cost_price !== null ? { cost_price: round2(l.costNum / l.multiplier) } : {}),
+          });
+        }
+        await enqueueOp(
+          makeUuid(),
+          "stock_in_create",
+          {
+            supplier_id: supplier ? Number(supplier) : null,
+            paid_amount: track ? paidNum : null,
+            payment_method: method,
+            note: note.trim() || "Kirim",
+            occurred_at: new Date().toISOString(),
+            items: lines.map((l) => ({ product_id: l.product.id, product_uuid: l.uuid, unit_id: l.unitId, quantity: l.qtyNum, unit_cost: l.costNum })),
+          },
+          { stock_delta: stock }
+        );
+      });
+      toast("Kirim saqlandi");
+      onDone();
+    });
+
+  return (
+    <Sheet title="Kirim hujjati" onClose={onClose}>
+      <SearchBox value={search} onChange={setSearch} placeholder="Tovar qo'shish: nomi yoki shtrix-kod" />
+      {matches.map((p) => (
+        <button
+          key={p.client_uuid}
+          type="button"
+          onClick={() => {
+            setRows([...rows, newLine(p)]);
+            setSearch("");
+          }}
+          className="w-full text-left px-3 py-2 rounded-xl bg-slate-50 text-sm"
+        >
+          {p.name}
+        </button>
+      ))}
+      {lines.map((l, i) => (
+        <div key={l.uuid} className="p-3 rounded-2xl border border-slate-200 space-y-2">
+          <div className="flex justify-between gap-2 text-sm font-semibold">
+            {l.product.name}
+            <button type="button" aria-label="Olib tashlash" onClick={() => setRows(rows.filter((_, n) => n !== i))} className="text-rose-500">
+              <Trash2 className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <Field label="Miqdor">
+              <NumInput value={l.qty} onChange={(e) => patch(i, { qty: e.target.value })} />
+            </Field>
+            <Field label="Birlik">
+              <select value={l.unit} onChange={(e) => patch(i, { unit: e.target.value, cost: "" })} className={inputCls}>
+                {[l.product.base_unit_name, ...l.product.conversions.map((c) => c.from_unit_name)].map((u) => (
+                  <option key={u}>{u}</option>
                 ))}
               </select>
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <input type="number" required value={form.cost_price} onChange={(e) => setForm({ ...form, cost_price: e.target.value })} placeholder="Kelish narxi" className="w-full px-3.5 py-2.5 rounded-xl border text-sm" />
-              <input type="number" required value={form.sell_price} onChange={(e) => setForm({ ...form, sell_price: e.target.value })} placeholder="Sotish narxi" className="w-full px-3.5 py-2.5 rounded-xl border text-sm" />
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <input type="number" value={form.stock_qty} onChange={(e) => setForm({ ...form, stock_qty: e.target.value })} placeholder="Boshlang'ich qoldiq" className="w-full px-3.5 py-2.5 rounded-xl border text-sm" />
-              <input value={form.barcode} onChange={(e) => setForm({ ...form, barcode: e.target.value })} placeholder="Shtrix-kod (ixtiyoriy)" className="w-full px-3.5 py-2.5 rounded-xl border text-sm" />
-            </div>
-            <button type="submit" className="w-full py-3.5 rounded-2xl bg-blue-600 text-white font-bold text-sm">
-              Saqlash
-            </button>
-          </form>
+            </Field>
+            <Field label={`1 ${l.unit} narxi`}>
+              <NumInput value={l.cost} onChange={(e) => patch(i, { cost: e.target.value })} />
+            </Field>
+          </div>
+        </div>
+      ))}
+      <Field label="Ta'minotchi">
+        <select value={supplier} onChange={(e) => setSupplier(e.target.value)} className={inputCls}>
+          <option value="">Tanlanmagan</option>
+          {suppliers.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+      </Field>
+      {canPay && (
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={track} onChange={(e) => setTrack(e.target.checked)} className="w-4 h-4" /> To&apos;lovni kassadan hisoblash
+        </label>
+      )}
+      {track && (
+        <div className="grid grid-cols-2 gap-2.5 items-end">
+          <Field label="Hozir to'landi">
+            <NumInput value={paid ?? String(total)} onChange={(e) => setPaid(e.target.value)} />
+          </Field>
+          <div className="flex gap-2">
+            <Chip active={method === "CASH"} onClick={() => setMethod("CASH")}>
+              Naqd
+            </Chip>
+            <Chip active={method === "CARD"} onClick={() => setMethod("CARD")}>
+              Karta
+            </Chip>
+          </div>
         </div>
       )}
+      <Field label="Izoh">
+        <input value={note} onChange={(e) => setNote(e.target.value)} className={inputCls} />
+      </Field>
+      <div className="flex justify-between text-sm">
+        <span>
+          Jami: <b>{formatUZS(total)}</b>
+        </span>
+        {track && paidNum < total && <span className="text-rose-600 font-semibold">Qarzga: {formatUZS(total - paidNum)}</span>}
+      </div>
+      <Btn tone="green" disabled={busy || !lines.length} onClick={save}>
+        {busy ? "Saqlanmoqda..." : "Omborga qo'shish"}
+      </Btn>
+    </Sheet>
+  );
+}
 
-      {/* Stock-In Modal */}
-      {stockInProd && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-end justify-center">
-          <form onSubmit={handleStockIn} className="w-full max-w-[480px] bg-white rounded-t-3xl p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold">Kirim: {stockInProd.name}</h3>
-              <button type="button" onClick={() => setStockInProd(null)} className="p-2 rounded-full bg-slate-100">
-                <X className="w-4 h-4" />
-              </button>
+function ImportSheet({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [result, setResult] = useState<{ created: number; updated: number; errors: string[] } | null>(null);
+  const { busy, run } = useBusy();
+
+  const upload = () =>
+    run(async () => {
+      const file = fileRef.current?.files?.[0];
+      if (!file) throw new Error("Excel faylni tanlang");
+      const body = new FormData();
+      body.append("file", file);
+      setResult(await api("/inventory/products/import-excel/", "POST", body));
+      onDone();
+    });
+
+  return (
+    <Sheet title="Exceldan yuklash" onClose={onClose}>
+      <p className="text-sm text-slate-600">
+        Shablonni to&apos;ldirib yuklang. Shtrix-kodi yoki nomi mos kelgan mahsulotning narxi yangilanadi, qoldig&apos;iga tegilmaydi.
+      </p>
+      <Btn tone="gray" disabled={busy} onClick={() => run(async () => saveBlob(await (await apiRaw("/inventory/products/import-template/")).blob(), "mahsulotlar_shablon.xlsx"))}>
+        Shablonni olish
+      </Btn>
+      <input ref={fileRef} type="file" accept=".xlsx" aria-label="Excel fayl" className="w-full text-sm" />
+      <Btn disabled={busy} onClick={upload}>
+        {busy ? "Yuklanmoqda..." : "Yuklash"}
+      </Btn>
+      {result && (
+        <div className="p-3 rounded-xl bg-slate-50 text-sm space-y-1">
+          <div>
+            Yangi: <b>{result.created}</b>, yangilandi: <b>{result.updated}</b>, xato: <b>{result.errors.length}</b>
+          </div>
+          {result.errors.slice(0, 20).map((e) => (
+            <div key={e} className="text-xs text-rose-600">
+              {e}
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="text-[11px] font-semibold text-slate-500">Miqdor ({stockInProd.base_unit_name})</label>
-                <input type="number" step="any" required value={inQty} onChange={(e) => setInQty(e.target.value)} className="w-full mt-1 px-3 py-2.5 rounded-xl border text-sm" />
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold text-slate-500">Kelish narxi</label>
-                <input type="number" required value={inCost} onChange={(e) => setInCost(e.target.value)} className="w-full mt-1 px-3 py-2.5 rounded-xl border text-sm" />
-              </div>
-            </div>
-            <input value={inNote} onChange={(e) => setInNote(e.target.value)} placeholder="Yetkazib beruvchi / izoh" className="w-full px-3.5 py-2.5 rounded-xl border text-sm" />
-            <button type="submit" className="w-full py-3.5 rounded-2xl bg-emerald-600 text-white font-bold text-sm">
-              Omborga qo&apos;shish
-            </button>
-          </form>
+          ))}
         </div>
       )}
-    </div>
+    </Sheet>
   );
 }

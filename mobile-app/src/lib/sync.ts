@@ -1,9 +1,5 @@
-import { clearOfflineDb, db } from "./db";
-
-export const DEFAULT_API_BASE =
-  import.meta.env.VITE_API_URL || "http://127.0.0.1:8000/api/v1";
-export const APP_VERSION_CODE = 1;
-export const APP_VERSION_NAME = "1.0.0";
+import { clearOfflineDb, DATA_TABLES, db, type LocalSale, type SyncQueueOp } from "./db";
+import { api, ApiError, clearTokens, getApiBase, hasSession, saveTokens, setApiBase } from "./api";
 
 export interface AuthUser {
   id: number;
@@ -17,229 +13,354 @@ export interface AuthUser {
   can_manage_products: boolean;
   can_manage_nasiya: boolean;
   can_manage_expenses: boolean;
+  can_give_discount: boolean;
   can_view_reports: boolean;
   can_view_cost_price: boolean;
 }
 
-export function getApiBase(): string {
-  return localStorage.getItem("mebelpos_api_base") || DEFAULT_API_BASE;
+export type Permission = Extract<keyof AuthUser, `can_${string}`>;
+
+export const can = (user: AuthUser, perm: Permission) => user.role !== "EMPLOYEE" || Boolean(user[perm]);
+
+export interface ShopMeta {
+  name: string;
+  phone: string;
+  address: string;
+  sms_balance: number;
+  sms_enabled: boolean;
+  allow_negative_stock: boolean;
+  receipt_footer: string;
+  subscription_expires_at: string | null;
+  subscription_expired: boolean;
 }
 
-export function setApiBase(url: string) {
-  localStorage.setItem("mebelpos_api_base", url.replace(/\/$/, ""));
-}
+const USER_KEY = "mebelpos_mobile_user";
+const VERSION_KEY = "mebelpos_sync_version";
+const META_KEY = "mebelpos_shop_meta";
+const PUSH_BATCH = 100;
+const MAX_ATTEMPTS = 5;
 
-export function getAccessToken(): string | null {
-  return localStorage.getItem("mebelpos_mobile_access");
-}
-
-export function getSavedUser(): AuthUser | null {
-  const raw = localStorage.getItem("mebelpos_mobile_user");
-  if (!raw) return null;
+function readJson<T>(key: string): T | null {
   try {
-    return JSON.parse(raw) as AuthUser;
+    return JSON.parse(localStorage.getItem(key) || "null") as T | null;
   } catch {
     return null;
   }
 }
 
-export function formatUZS(val: number | string | null | undefined): string {
-  const num = Number(val || 0);
-  return `${Math.round(num).toLocaleString("ru-RU")} so'm`;
-}
+export const getSavedUser = () => readJson<AuthUser>(USER_KEY);
+export const getShopMeta = () => readJson<ShopMeta>(META_KEY);
+export const isSessionActive = () => Boolean(getSavedUser()) && hasSession();
 
 export async function loginMobile(phone: string, password: string, customBase?: string): Promise<AuthUser> {
-  if (customBase && customBase.trim()) {
-    setApiBase(customBase.trim());
+  if (customBase?.trim()) setApiBase(customBase);
+  let res: Response;
+  try {
+    res = await fetch(`${getApiBase()}/auth/login/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phone: phone.trim(), password }),
+    });
+  } catch {
+    throw new Error("Server bilan aloqa yo'q. Internetni tekshiring.");
   }
-  const base = getApiBase();
-  const res = await fetch(`${base}/auth/login/`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ phone: phone.trim(), password }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.detail || "Telefon raqami yoki parol noto'g'ri");
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 429) throw new Error("Juda ko'p urinish. Bir daqiqadan keyin qayta urinib ko'ring.");
+  if (!res.ok) throw new Error(data.detail || "Telefon raqami yoki parol noto'g'ri");
+  const user = data.user as AuthUser;
+  if (user.role === "SUPER_ADMIN" || !user.shop) throw new Error("Bu ilova do'kon egasi va xodimlar uchun.");
+
+  const previous = getSavedUser();
+  if (previous?.id !== user.id) {
+    const waiting = await db.sync_queue.count();
+    if (previous && waiting > 0) {
+      throw new Error(`${previous.full_name}ning ${waiting} ta yuborilmagan amali bor. Avval o'sha foydalanuvchi kirib sinxronlasin.`);
+    }
+    await clearOfflineDb();
+    localStorage.removeItem(VERSION_KEY);
   }
-  localStorage.setItem("mebelpos_mobile_access", data.access);
-  localStorage.setItem("mebelpos_mobile_refresh", data.refresh);
-  localStorage.setItem("mebelpos_mobile_user", JSON.stringify(data.user));
-  await syncWithServer(true);
-  return data.user as AuthUser;
+  saveTokens(data.access, data.refresh);
+  localStorage.setItem(USER_KEY, JSON.stringify(user));
+  await syncWithServer().catch(() => undefined);
+  return getSavedUser() ?? user;
 }
 
 export async function logoutMobile() {
-  localStorage.removeItem("mebelpos_mobile_access");
-  localStorage.removeItem("mebelpos_mobile_refresh");
-  localStorage.removeItem("mebelpos_mobile_user");
-  localStorage.removeItem("mebelpos_sync_version");
+  clearTokens();
+  for (const key of [USER_KEY, VERSION_KEY, META_KEY, "mebelpos_last_sync", "mebelpos_cart"]) localStorage.removeItem(key);
   await clearOfflineDb();
 }
 
-export async function syncWithServer(fullPull = false): Promise<{
-  pushed: number;
-  pulledProducts: number;
-  smsBalance?: number;
-}> {
-  const token = getAccessToken();
-  if (!token || !navigator.onLine) {
-    return { pushed: 0, pulledProducts: 0 };
+export interface SyncResult {
+  changed: boolean;
+}
+
+let running: Promise<SyncResult> | null = null;
+
+/** Bir vaqtda faqat bitta sinxron ishlaydi: parallel yuborish tartibni buzadi. */
+export function syncWithServer(fullPull = false): Promise<SyncResult> {
+  if (running) {
+    return fullPull ? running.catch(() => undefined).then(() => syncWithServer(true)) : running;
   }
-  const base = getApiBase();
-  const headers = {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${token}`,
-  };
+  running = runSync(fullPull).finally(() => {
+    running = null;
+  });
+  return running;
+}
 
-  // 1) PUSH pending offline operations
-  const pending = await db.sync_queue.where("status").notEqual("APPLIED").toArray();
-  let pushed = 0;
+async function runSync(fullPull: boolean): Promise<SyncResult> {
+  if (!hasSession() || !navigator.onLine) return { changed: false };
+  let pushed = false;
+  try {
+    pushed = await pushQueue();
+  } catch (err) {
+    // Obuna tugagan (403): navbat telefonda qoladi, ma'lumot o'qish davom etadi
+    if (!(err instanceof ApiError && err.status === 403)) throw err;
+  }
+  const pulled = await pullChanges(fullPull);
+  localStorage.setItem("mebelpos_last_sync", new Date().toISOString());
+  return { changed: pushed || pulled };
+}
 
-  if (pending.length > 0) {
-    const pushRes = await fetch(`${base}/sync/push/`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        device_id: "mebelpos-capacitor-lenis",
-        operations: pending.map((op) => ({
-          client_uuid: op.client_uuid,
-          type: op.op_type,
-          payload: op.payload,
-        })),
-      }),
+interface PushResult {
+  client_uuid: string;
+  status: "APPLIED" | "ALREADY_APPLIED" | "FAILED";
+  error?: string;
+  retryable?: boolean;
+}
+
+async function pushQueue(): Promise<boolean> {
+  let lastId = 0;
+  let changed = false;
+  for (;;) {
+    const batch = await db.sync_queue
+      .where("id").above(lastId)
+      .filter((op) => op.status === "PENDING")
+      .limit(PUSH_BATCH)
+      .toArray();
+    if (batch.length === 0) return changed;
+    lastId = batch[batch.length - 1].id!;
+    const data = await api<{ results: PushResult[] }>("/sync/push/", "POST", {
+      device_id: deviceId(),
+      operations: batch.map((op) => ({ client_uuid: op.client_uuid, type: op.op_type, payload: op.payload })),
     });
-    if (pushRes.ok) {
-      const pushData = await pushRes.json();
-      for (const r of pushData.results || []) {
-        const match = pending.find((p) => p.client_uuid === r.client_uuid);
-        if (!match || match.id === undefined) continue;
-        if (r.status === "APPLIED" || r.status === "ALREADY_APPLIED") {
-          await db.sync_queue.update(match.id, { status: "APPLIED", error_text: "" });
-          pushed++;
-        } else {
-          await db.sync_queue.update(match.id, { status: "FAILED", error_text: r.error || "Xatolik" });
-        }
+    const byUuid = new Map(data.results.map((r) => [r.client_uuid, r]));
+    for (const op of batch) {
+      const result = byUuid.get(op.client_uuid);
+      if (!result) continue;
+      changed = true;
+      if (result.status !== "FAILED") {
+        await db.sync_queue.delete(op.id!);
+      } else {
+        const attempts = (op.attempts || 0) + 1;
+        const keepTrying = result.retryable && attempts < MAX_ATTEMPTS;
+        await db.sync_queue.update(op.id!, {
+          attempts,
+          status: keepTrying ? "PENDING" : "FAILED",
+          error_text: result.error || "Xatolik",
+        });
       }
     }
   }
+}
 
-  // 2) PULL delta changes
-  const sinceVer = fullPull ? 0 : Number(localStorage.getItem("mebelpos_sync_version") || "0");
-  const pullRes = await fetch(`${base}/sync/pull/?since_version=${sinceVer}`, { headers });
-  if (!pullRes.ok) {
-    throw new Error("Server bilan sinxronlashda xatolik");
+function deviceId(): string {
+  let id = localStorage.getItem("mebelpos_device_id");
+  if (!id) {
+    id = `app-${Math.random().toString(36).slice(2, 12)}`;
+    localStorage.setItem("mebelpos_device_id", id);
   }
-  const pull = await pullRes.json();
+  return id;
+}
 
-  await db.transaction("rw", [db.units, db.products, db.customers, db.sales, db.debts, db.expenses, db.attendance], async () => {
-    for (const u of pull.units || []) {
-      await db.units.put({
-        client_uuid: u.client_uuid,
-        id: u.id,
-        name: u.name,
-        short_name: u.short_name,
-      });
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Row = Record<string, any>;
+
+const num = (v: unknown) => Number(v || 0);
+const numOrNull = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+
+export function saleFromServer(s: Row): LocalSale {
+  return {
+    client_uuid: s.client_uuid,
+    id: s.id,
+    customer_name: s.customer_name || "Naqd mijoz",
+    customer_phone: s.customer_phone || "",
+    payment_type: s.payment_type,
+    total_amount: num(s.total_amount),
+    discount_amount: num(s.discount_amount),
+    paid_amount: num(s.paid_amount),
+    paid_cash: num(s.paid_cash),
+    paid_card: num(s.paid_card),
+    debt_amount: num(s.debt_amount),
+    returned_amount: num(s.returned_amount),
+    is_returned: Boolean(s.is_returned),
+    sold_by_name: s.sold_by_name || "",
+    items: (s.items || []).map((i: Row) => ({
+      id: i.id,
+      name: i.product_name,
+      unit: i.unit_name,
+      quantity: num(i.quantity),
+      returned_quantity: num(i.returned_quantity),
+      unit_price: num(i.unit_price),
+      subtotal: num(i.subtotal),
+    })),
+    sold_at: s.sold_at || s.created_at,
+    synced: 1,
+  };
+}
+
+async function pullChanges(fullPull: boolean): Promise<boolean> {
+  let since = fullPull ? 0 : Number(localStorage.getItem(VERSION_KEY) || 0);
+  let resetFirst = since === 0;
+  let changed = false;
+  for (;;) {
+    const pull = await api<Row>(`/sync/pull/?since_version=${since}`);
+    const permsBefore = localStorage.getItem(USER_KEY);
+    const permsAfter = JSON.stringify(pull.user);
+    changed = (await applyPull(pull, resetFirst)) || changed || permsBefore !== permsAfter;
+    resetFirst = false;
+    localStorage.setItem(META_KEY, JSON.stringify(pull.shop));
+    localStorage.setItem(USER_KEY, permsAfter);
+    if (since > 0 && permsBefore && permsBefore !== permsAfter) {
+      // Ruxsatlar o'zgardi: ko'rinadigan ma'lumot doirasi ham o'zgaradi
+      since = 0;
+      resetFirst = true;
+      continue;
     }
-    for (const p of pull.products || []) {
-      await db.products.put({
-        client_uuid: p.client_uuid,
-        id: p.id,
-        name: p.name,
-        barcode: p.barcode || "",
-        base_unit_id: p.base_unit,
-        base_unit_name: p.base_unit_name || "dona",
-        cost_price: p.cost_price !== null && p.cost_price !== undefined ? Number(p.cost_price) : null,
-        sell_price: Number(p.sell_price || 0),
-        stock_qty: Number(p.stock_qty || 0),
-        min_stock: Number(p.min_stock || 5),
-        warehouse_location: p.warehouse_location || "",
-        conversions: (p.conversions || []).map((c: Record<string, unknown>) => ({
-          from_unit: Number(c.from_unit),
-          from_unit_name: String(c.from_unit_name || ""),
-          multiplier_to_base: Number(c.multiplier_to_base || 1),
-          sell_price_override: c.sell_price_override ? Number(c.sell_price_override) : null,
-        })),
-        updated_at: p.updated_at || new Date().toISOString(),
-      });
+    since = Number(pull.current_sync_version);
+    localStorage.setItem(VERSION_KEY, String(since));
+    if (!pull.has_more) return changed;
+  }
+}
+
+function sumEffects(ops: SyncQueueOp[], key: "stock_delta" | "debt_delta"): Record<string, number> {
+  const total: Record<string, number> = {};
+  for (const op of ops) {
+    for (const [uuid, delta] of Object.entries(op[key] || {})) total[uuid] = (total[uuid] || 0) + delta;
+  }
+  return total;
+}
+
+async function applyPull(pull: Row, reset: boolean): Promise<boolean> {
+  let touched = 0;
+  await db.transaction("rw", [...DATA_TABLES, db.sync_queue], async () => {
+    if (reset) {
+      // Serverga chiqmagan yozuvlar (id yo'q) saqlanadi
+      for (const table of DATA_TABLES) {
+        await (table as typeof db.products).filter((row) => row.id !== undefined || (row as Row).synced === 1).delete();
+      }
     }
-    for (const c of pull.customers || []) {
-      await db.customers.put({
-        client_uuid: c.client_uuid,
+    const waiting = await db.sync_queue.where("status").equals("PENDING").toArray();
+    const stock = sumEffects(waiting, "stock_delta");
+    const debt = sumEffects(waiting, "debt_delta");
+    const save = async (name: string, table: { bulkPut: (rows: never[]) => Promise<unknown> }, map: (r: Row) => unknown) => {
+      const rows = ((pull[name] || []) as Row[]).map(map) as never[];
+      touched += rows.length;
+      if (rows.length) await table.bulkPut(rows);
+    };
+
+    await save("units", db.units, (u) => ({ client_uuid: u.client_uuid, id: u.id, name: u.name, short_name: u.short_name }));
+    await save("categories", db.categories, (c) => ({ client_uuid: c.client_uuid, id: c.id, name: c.name }));
+    await save("suppliers", db.suppliers, (s) => ({
+      client_uuid: s.client_uuid, id: s.id, name: s.name, phone: s.phone, company: s.company, balance: num(s.balance),
+    }));
+    await save("products", db.products, (p) => ({
+      client_uuid: p.client_uuid,
+      id: p.id,
+      name: p.name,
+      barcode: p.barcode || "",
+      category_id: p.category,
+      base_unit_id: p.base_unit,
+      base_unit_name: p.base_unit_name || "dona",
+      cost_price: numOrNull(p.cost_price),
+      sell_price: num(p.sell_price),
+      wholesale_price: numOrNull(p.wholesale_price),
+      stock_qty: num(p.stock_qty) + (stock[p.client_uuid] || 0),
+      min_stock: num(p.min_stock),
+      warehouse_location: p.warehouse_location || "",
+      conversions: (p.conversions || []).map((c: Row) => ({
         id: c.id,
-        full_name: c.full_name,
-        phone: c.phone,
-        address: c.address || "",
-      });
-    }
-    for (const d of pull.debts || []) {
-      await db.debts.put({
+        from_unit: c.from_unit,
+        from_unit_name: c.from_unit_name,
+        multiplier_to_base: num(c.multiplier_to_base),
+        sell_price_override: numOrNull(c.sell_price_override),
+      })),
+      updated_at: p.updated_at,
+    }));
+    await save("customers", db.customers, (c) => ({
+      client_uuid: c.client_uuid,
+      id: c.id,
+      full_name: c.full_name,
+      phone: c.phone,
+      address: c.address || "",
+      price_type: c.price_type || "RETAIL",
+      credit_limit: num(c.credit_limit),
+      active_debt: num(c.active_debt),
+    }));
+    await save("sales", db.sales, saleFromServer);
+    await save("debts", db.debts, (d) => {
+      const remaining = Math.max(0, num(d.remaining_amount) + (debt[d.client_uuid] || 0));
+      return {
         client_uuid: d.client_uuid,
         id: d.id,
         customer_name: d.customer_name || "",
         customer_phone: d.customer_phone || "",
         items_summary: d.items_summary || "",
-        total_amount: Number(d.total_amount || 0),
-        initial_payment: Number(d.initial_payment || 0),
-        remaining_amount: Number(d.remaining_amount || 0),
-        issued_date: d.issued_date || "",
-        due_date: d.due_date || "",
-        status: d.status || "OPEN",
+        total_amount: num(d.total_amount),
+        initial_payment: num(d.initial_payment),
+        remaining_amount: remaining,
+        issued_date: d.issued_date,
+        due_date: d.due_date,
+        status: remaining === 0 && d.status !== "CANCELLED" ? "PAID" : d.status,
+        payments: d.payments || [],
         scheduled_sms: d.scheduled_sms || [],
         synced: 1,
-      });
+      };
+    });
+    await save("expenses", db.expenses, (e) => ({
+      client_uuid: e.client_uuid, id: e.id, category: e.category, amount: num(e.amount), payment_method: e.payment_method,
+      note: e.note || "", occurred_at: e.occurred_at, synced: 1,
+    }));
+    for (const a of (pull.attendance || []) as Row[]) {
+      // Offline yozuv server yozuviga almashadi (kalit: xodim + sana)
+      await db.attendance.where("date").equals(a.date).filter((x) => x.employee === a.employee).delete();
     }
-    for (const s of pull.sales || []) {
-      await db.sales.put({
-        client_uuid: s.client_uuid,
-        id: s.id,
-        customer_name: s.customer_name || "Naqd mijoz",
-        customer_phone: s.customer_phone || "",
-        payment_type: s.payment_type || "CASH",
-        total_amount: Number(s.total_amount || 0),
-        paid_amount: Number(s.paid_amount || 0),
-        debt_amount: Number(s.debt_amount || 0),
-        items_summary: (s.items || []).map((i: Record<string, unknown>) => `${i.product_name} (${i.quantity} ${i.unit_name})`).join(", "),
-        sold_at: s.sold_at || s.created_at,
-        synced: 1,
-      });
-    }
-    for (const e of pull.expenses || []) {
-      await db.expenses.put({
-        client_uuid: e.client_uuid,
-        id: e.id,
-        category: e.category,
-        amount: Number(e.amount || 0),
-        payment_method: e.payment_method || "CASH",
-        note: e.note || "",
-        created_at: e.created_at,
-        synced: 1,
-      });
-    }
-    for (const a of pull.attendance || []) {
-      await db.attendance.put({
-        client_uuid: a.client_uuid,
-        date: a.date,
-        check_in: a.check_in,
-        check_out: a.check_out,
-        status: a.status,
-        is_approved: a.is_approved,
-        synced: 1,
-      });
+    await save("attendance", db.attendance, (a) => ({
+      client_uuid: a.client_uuid, employee: a.employee, date: a.date, check_in: a.check_in, check_out: a.check_out,
+      status: a.status, late_minutes: a.late_minutes, is_approved: a.is_approved, synced: 1,
+    }));
+    await save("shifts", db.shifts, (s) => ({
+      client_uuid: s.client_uuid, id: s.id, user: s.user, user_name: s.user_name, opened_at: s.opened_at,
+      opening_cash: num(s.opening_cash), closed_at: s.closed_at, expected_cash: numOrNull(s.expected_cash),
+      counted_cash: numOrNull(s.counted_cash), difference: numOrNull(s.difference), synced: 1,
+    }));
+
+    for (const [name, uuids] of Object.entries((pull.deleted_uuids || {}) as Record<string, string[]>)) {
+      const table = DATA_TABLES.find((t) => t.name === name);
+      touched += uuids.length;
+      if (table && uuids.length) await (table as typeof db.products).bulkDelete(uuids);
     }
   });
+  return touched > 0;
+}
 
-  if (pull.current_sync_version) {
-    localStorage.setItem("mebelpos_sync_version", String(pull.current_sync_version));
-  }
-  if (pull.shop) {
-    localStorage.setItem("mebelpos_shop_meta", JSON.stringify(pull.shop));
-  }
-  localStorage.setItem("mebelpos_last_sync", new Date().toISOString());
+/** Server rad etgan amalni navbatdan olib tashlaydi va mahalliy ta'sirini to'liq sinxron bilan bekor qiladi. */
+export async function discardOp(op: SyncQueueOp) {
+  await db.transaction("rw", [db.sync_queue, db.sales, db.debts, db.expenses, db.products, db.shifts], async () => {
+    await db.sync_queue.delete(op.id!);
+    if (op.op_type === "sale_create") {
+      await db.sales.delete(op.client_uuid);
+      const debtUuid = op.payload.debt_client_uuid as string | null;
+      if (debtUuid) await db.debts.delete(debtUuid);
+    }
+    if (op.op_type === "expense_create") await db.expenses.delete(op.client_uuid);
+    if (op.op_type === "shift_open") await db.shifts.delete(op.client_uuid);
+    if (op.op_type === "product_upsert") await db.products.delete(op.client_uuid);
+  });
+  await syncWithServer(true);
+}
 
-  return {
-    pushed,
-    pulledProducts: (pull.products || []).length,
-    smsBalance: pull.shop?.sms_balance,
-  };
+export async function retryFailed() {
+  await db.sync_queue.where("status").equals("FAILED").modify({ status: "PENDING", attempts: 0 });
+  await syncWithServer();
 }

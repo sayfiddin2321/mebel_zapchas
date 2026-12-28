@@ -1,8 +1,12 @@
 import { useEffect, useState } from "react";
-import { Calendar, MessageSquare, Phone, CheckCircle2, X } from "lucide-react";
+import { Calendar, MessageSquare, Phone } from "lucide-react";
 import { db, enqueueOp, makeUuid, type LocalDebt } from "../lib/db";
-import { formatUZS } from "../lib/sync";
+import { api } from "../lib/api";
+import { addDays, formatUZS, localDate, parseNum, round2 } from "../lib/util";
 import { useGsapStagger } from "../lib/motion";
+import { Btn, Chip, Field, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
+
+const SMS_LABELS: Record<string, string> = { PENDING: "Kutilmoqda", SENDING: "Yuborilmoqda", SENT: "Yuborildi", FAILED: "Xato", CANCELLED: "Bekor" };
 
 interface Props {
   onDataChanged: () => void;
@@ -14,9 +18,12 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
   const [filter, setFilter] = useState<"ACTIVE" | "PAID">("ACTIVE");
   const [payingDebt, setPayingDebt] = useState<LocalDebt | null>(null);
   const [payAmount, setPayAmount] = useState("");
+  const [method, setMethod] = useState<"CASH" | "CARD">("CASH");
+  const [query, setQuery] = useState("");
+  const { busy, run } = useBusy();
   const [expandedSms, setExpandedSms] = useState<string | null>(null);
 
-  const ref = useGsapStagger([refreshTick, filter]);
+  const ref = useGsapStagger([filter]);
 
   useEffect(() => {
     db.debts.toArray().then((rows) => {
@@ -25,33 +32,48 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
     });
   }, [refreshTick]);
 
-  const list = debts.filter((d) => (filter === "PAID" ? d.status === "PAID" : d.status !== "PAID" && d.status !== "CANCELLED"));
+  const active = debts.filter((d) => d.status !== "PAID" && d.status !== "CANCELLED");
+  const all = (filter === "PAID" ? debts.filter((d) => d.status === "PAID") : active).filter((d) =>
+    `${d.customer_name} ${d.customer_phone}`.toLowerCase().includes(query.trim().toLowerCase())
+  );
+  const { shown: list, more } = useLimited(all, filter + query);
+  const totalActive = active.reduce((sum, d) => sum + d.remaining_amount, 0);
 
-  async function handlePay(e: React.FormEvent) {
-    e.preventDefault();
-    if (!payingDebt) return;
-    const amt = Number(payAmount) || 0;
-    if (amt <= 0) return;
+  const amount = round2(parseNum(payAmount));
 
-    const newRem = Math.max(0, payingDebt.remaining_amount - amt);
-    const newStatus = newRem === 0 ? "PAID" : "PARTIAL";
-
-    await db.debts.update(payingDebt.client_uuid, {
-      remaining_amount: newRem,
-      status: newStatus,
+  const handlePay = () =>
+    run(async () => {
+      if (!payingDebt) return;
+      const uuid = payingDebt.client_uuid;
+      const now = new Date().toISOString();
+      await db.transaction("rw", [db.debts, db.sync_queue], async () => {
+        // Eng so'nggi qoldiqdan hisoblaymiz: oyna ochiq turganda sinxron o'zgartirgan bo'lishi mumkin
+        const current = await db.debts.get(uuid);
+        if (!current || amount <= 0 || amount > current.remaining_amount) throw new Error("To'lov 0 dan katta va qarzdan oshmasligi kerak");
+        const left = round2(current.remaining_amount - amount);
+        await db.debts.update(uuid, { remaining_amount: left, status: left === 0 ? "PAID" : "PARTIAL" });
+        await enqueueOp(
+          makeUuid(),
+          "debt_payment_create",
+          { debt_id: current.id, debt_uuid: uuid, amount, payment_method: method, paid_at: now, note: left === 0 ? "To'liq yopildi" : "Qisman to'lov" },
+          { debt_delta: { [uuid]: -amount } }
+        );
+      });
+      toast("To'lov qabul qilindi");
+      setPayingDebt(null);
+      setPayAmount("");
+      onDataChanged();
     });
-    await enqueueOp(makeUuid(), "debt_payment_create", {
-      debt_id: payingDebt.id,
-      debt_uuid: payingDebt.client_uuid,
-      amount: amt,
-      payment_method: "CASH",
-      note: newRem === 0 ? "To'liq yopildi" : "Qisman to'lov",
-    });
 
-    setPayingDebt(null);
-    setPayAmount("");
-    onDataChanged();
-  }
+  const reschedule = (debt: LocalDebt) => {
+    const date = window.prompt("Yangi qaytarish sanasi (YYYY-MM-DD)", addDays(7));
+    if (!date) return;
+    run(async () => {
+      await api(`/nasiya/debts/${debt.id}/reschedule/`, "POST", { due_date: date });
+      toast("Muddat o'zgartirildi, SMS eslatmalar yangilandi");
+      onDataChanged();
+    });
+  };
 
   return (
     <div ref={ref} className="p-4 pb-28 space-y-3">
@@ -74,14 +96,21 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
         </button>
       </div>
 
+      <SearchBox value={query} onChange={setQuery} placeholder="Mijoz ismi yoki telefoni..." />
+      {filter === "ACTIVE" && (
+        <div className="text-sm text-slate-600 px-1">
+          Jami qarzdorlik: <b className="text-rose-600">{formatUZS(totalActive)}</b>
+        </div>
+      )}
+
       {list.length === 0 ? (
         <div className="bg-white rounded-2xl p-8 text-center text-sm text-slate-400 border border-slate-200/70">
           Ushbu bo&apos;limda nasiya yo&apos;q
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="grid gap-3 lg:grid-cols-2 xl:grid-cols-3 items-start">
           {list.map((d) => {
-            const isOverdue = d.status === "OVERDUE" || (d.status !== "PAID" && d.due_date < new Date().toISOString().slice(0, 10));
+            const isOverdue = d.status === "OVERDUE" || (d.status !== "PAID" && d.due_date < localDate());
             const smsList = d.scheduled_sms || [];
             const isOpen = expandedSms === d.client_uuid;
 
@@ -130,6 +159,24 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
                   )}
                 </div>
 
+                {(d.payments || []).length > 0 && (
+                  <div className="space-y-1 text-[11px] text-slate-500">
+                    {d.payments!.map((p) => (
+                      <div key={p.id} className="flex justify-between">
+                        <span>
+                          {localDate(p.paid_at)} · {p.payment_method === "CARD" ? "Karta" : "Naqd"} · {p.received_by_name}
+                        </span>
+                        <b className="text-emerald-700">+{formatUZS(p.amount)}</b>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {d.id && d.status !== "PAID" && (
+                  <button type="button" onClick={() => reschedule(d)} className="text-xs font-semibold text-blue-600">
+                    Muddatni o&apos;zgartirish
+                  </button>
+                )}
+
                 {/* 5-SMS Tracker */}
                 <button
                   onClick={() => setExpandedSms(isOpen ? null : d.client_uuid)}
@@ -161,7 +208,7 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
                                 : "bg-amber-50 text-amber-700"
                             }`}
                           >
-                            {s.status}
+                            {SMS_LABELS[s.status] ?? s.status}
                           </span>
                         </div>
                       ))
@@ -174,38 +221,29 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
         </div>
       )}
 
-      {/* Payment Modal */}
+      {more}
+
       {payingDebt && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-end justify-center">
-          <form onSubmit={handlePay} className="w-full max-w-[480px] bg-white rounded-t-3xl p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="text-xs text-slate-500">{payingDebt.customer_name}</div>
-                <div className="text-lg font-bold">Qarz: {formatUZS(payingDebt.remaining_amount)}</div>
-              </div>
-              <button type="button" onClick={() => setPayingDebt(null)} className="p-2 rounded-full bg-slate-100">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-500">To&apos;lov summasi (bo&apos;lib to&apos;lash mumkin)</label>
-              <input
-                type="number"
-                required
-                value={payAmount}
-                onChange={(e) => setPayAmount(e.target.value)}
-                className="w-full mt-1.5 px-3.5 py-3 rounded-xl border text-base font-bold"
-              />
-            </div>
-            <div className="text-[11px] text-emerald-700 bg-emerald-50 p-2.5 rounded-xl flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              To&apos;liq yopilsa qolgan eslatma SMSlar avtomatik bekor qilinadi.
-            </div>
-            <button type="submit" className="w-full py-3.5 rounded-2xl bg-blue-600 text-white font-bold text-sm">
-              To&apos;lovni tasdiqlash
-            </button>
-          </form>
-        </div>
+        <Sheet title={payingDebt.customer_name} onClose={() => setPayingDebt(null)}>
+          <div className="text-sm">
+            Qolgan qarz: <b className="text-rose-600">{formatUZS(payingDebt.remaining_amount)}</b>
+          </div>
+          <Field label="To'lov summasi (bo'lib to'lash mumkin)">
+            <NumInput value={payAmount} onChange={(e) => setPayAmount(e.target.value)} className="!text-base font-bold" />
+          </Field>
+          <div className="flex gap-2">
+            <Chip active={method === "CASH"} onClick={() => setMethod("CASH")}>
+              Naqd
+            </Chip>
+            <Chip active={method === "CARD"} onClick={() => setMethod("CARD")}>
+              Karta
+            </Chip>
+          </div>
+          {amount > payingDebt.remaining_amount && <div className="text-xs font-semibold text-rose-600">To&apos;lov qarzdan katta</div>}
+          <Btn disabled={busy || amount <= 0 || amount > payingDebt.remaining_amount} onClick={handlePay}>
+            To&apos;lovni tasdiqlash
+          </Btn>
+        </Sheet>
       )}
     </div>
   );

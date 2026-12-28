@@ -7,7 +7,23 @@ export interface LocalUnit {
   short_name: string;
 }
 
+export interface LocalCategory {
+  client_uuid: string;
+  id: number;
+  name: string;
+}
+
+export interface LocalSupplier {
+  client_uuid: string;
+  id: number;
+  name: string;
+  phone: string;
+  company: string;
+  balance: number;
+}
+
 export interface LocalProductConversion {
+  id?: number;
   from_unit: number;
   from_unit_name: string;
   multiplier_to_base: number;
@@ -19,10 +35,12 @@ export interface LocalProduct {
   id?: number;
   name: string;
   barcode: string;
+  category_id?: number | null;
   base_unit_id?: number;
   base_unit_name: string;
   cost_price: number | null;
   sell_price: number;
+  wholesale_price?: number | null;
   stock_qty: number;
   min_stock: number;
   warehouse_location: string;
@@ -36,18 +54,39 @@ export interface LocalCustomer {
   full_name: string;
   phone: string;
   address: string;
+  price_type: "RETAIL" | "WHOLESALE";
+  credit_limit: number;
+  active_debt: number;
 }
+
+export interface LocalSaleItem {
+  id?: number;
+  name: string;
+  unit: string;
+  quantity: number;
+  returned_quantity: number;
+  unit_price: number;
+  subtotal: number;
+}
+
+export type PaymentType = "CASH" | "CARD" | "SPLIT" | "NASIYA" | "MIXED";
 
 export interface LocalSale {
   client_uuid: string;
   id?: number;
   customer_name: string;
   customer_phone: string;
-  payment_type: "CASH" | "CARD" | "NASIYA" | "MIXED";
+  payment_type: PaymentType;
   total_amount: number;
+  discount_amount: number;
   paid_amount: number;
+  paid_cash: number;
+  paid_card: number;
   debt_amount: number;
-  items_summary: string;
+  returned_amount: number;
+  is_returned: boolean;
+  sold_by_name: string;
+  items: LocalSaleItem[];
   sold_at: string;
   synced: number;
 }
@@ -64,6 +103,7 @@ export interface LocalDebt {
   issued_date: string;
   due_date: string;
   status: string;
+  payments?: Array<{ id: number; amount: string; payment_method: string; paid_at: string; received_by_name: string }>;
   scheduled_sms?: Array<{
     id?: number;
     sms_type: string;
@@ -82,17 +122,33 @@ export interface LocalExpense {
   amount: number;
   payment_method: string;
   note: string;
-  created_at: string;
+  occurred_at: string;
   synced: number;
 }
 
 export interface LocalAttendance {
   client_uuid: string;
+  employee: number;
   date: string;
   check_in: string | null;
   check_out: string | null;
   status: string;
+  late_minutes?: number;
   is_approved?: boolean;
+  synced: number;
+}
+
+export interface LocalShift {
+  client_uuid: string;
+  id?: number;
+  user: number;
+  user_name: string;
+  opened_at: string;
+  opening_cash: number;
+  closed_at: string | null;
+  expected_cash: number | null;
+  counted_cash: number | null;
+  difference: number | null;
   synced: number;
 }
 
@@ -101,19 +157,26 @@ export interface SyncQueueOp {
   client_uuid: string;
   op_type: string;
   payload: Record<string, unknown>;
-  status: "PENDING" | "APPLIED" | "FAILED";
+  status: "PENDING" | "FAILED";
+  attempts: number;
   error_text?: string;
   created_at: string;
+  /** Serverga yetib bormagan amalning mahalliy ta'siri: pull ma'lumoti ustiga qayta qo'yiladi. */
+  stock_delta?: Record<string, number>;
+  debt_delta?: Record<string, number>;
 }
 
 class MebelPOSDatabase extends Dexie {
   units!: Table<LocalUnit, string>;
+  categories!: Table<LocalCategory, string>;
+  suppliers!: Table<LocalSupplier, string>;
   products!: Table<LocalProduct, string>;
   customers!: Table<LocalCustomer, string>;
   sales!: Table<LocalSale, string>;
   debts!: Table<LocalDebt, string>;
   expenses!: Table<LocalExpense, string>;
   attendance!: Table<LocalAttendance, string>;
+  shifts!: Table<LocalShift, string>;
   sync_queue!: Table<SyncQueueOp, number>;
 
   constructor() {
@@ -128,10 +191,30 @@ class MebelPOSDatabase extends Dexie {
       attendance: "client_uuid, date, synced",
       sync_queue: "++id, &client_uuid, status, created_at",
     });
+    this.version(2)
+      .stores({
+        categories: "client_uuid, id, name",
+        suppliers: "client_uuid, id, name",
+        expenses: "client_uuid, id, occurred_at, synced",
+        shifts: "client_uuid, id, opened_at",
+      })
+      .upgrade(async (tx) => {
+        // Yangi maydonlar serverdan to'liq qayta yuklanadi; yuborilmagan navbat saqlanib qoladi
+        await tx.table("sync_queue").where("status").equals("APPLIED").delete();
+        await tx.table("sync_queue").toCollection().modify({ status: "PENDING", attempts: 0 });
+        for (const name of ["units", "products", "customers", "sales", "debts", "expenses", "attendance"]) {
+          await tx.table(name).clear();
+        }
+        localStorage.removeItem("mebelpos_sync_version");
+      });
   }
 }
 
 export const db = new MebelPOSDatabase();
+
+export const DATA_TABLES = [
+  db.units, db.categories, db.suppliers, db.products, db.customers, db.sales, db.debts, db.expenses, db.attendance, db.shifts,
+];
 
 export function makeUuid(): string {
   if (typeof crypto !== "undefined" && crypto.randomUUID) {
@@ -144,29 +227,26 @@ export function makeUuid(): string {
   });
 }
 
+/** Mahalliy yozuv bilan BIR tranzaksiyada chaqiring: biri saqlanib, ikkinchisi yo'qolib qolmasin. */
 export async function enqueueOp(
   client_uuid: string,
   op_type: string,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  effect: Pick<SyncQueueOp, "stock_delta" | "debt_delta"> = {}
 ) {
-  await db.sync_queue.put({
+  await db.sync_queue.add({
     client_uuid,
     op_type,
     payload,
     status: "PENDING",
+    attempts: 0,
     created_at: new Date().toISOString(),
+    ...effect,
   });
 }
 
 export async function clearOfflineDb() {
-  await Promise.all([
-    db.units.clear(),
-    db.products.clear(),
-    db.customers.clear(),
-    db.sales.clear(),
-    db.debts.clear(),
-    db.expenses.clear(),
-    db.attendance.clear(),
-    db.sync_queue.clear(),
-  ]);
+  await db.transaction("rw", [...DATA_TABLES, db.sync_queue], async () => {
+    for (const table of [...DATA_TABLES, db.sync_queue]) await table.clear();
+  });
 }

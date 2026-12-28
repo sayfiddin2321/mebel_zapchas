@@ -1,12 +1,15 @@
 import { useState } from "react";
 import { Lock, Phone, Server, Store, ArrowRight } from "lucide-react";
-import { getApiBase, loginMobile, type AuthUser } from "../lib/sync";
+import { getApiBase } from "../lib/api";
+import { getSavedUser, loginMobile, type AuthUser } from "../lib/sync";
 import { useGsapStagger } from "../lib/motion";
 
-export default function LoginScreen({ onLoggedIn }: { onLoggedIn: (u: AuthUser) => void }) {
+export default function LoginScreen({ expired, onLoggedIn }: {
+  expired: boolean;
+  onLoggedIn: (u: AuthUser) => void }) {
   const ref = useGsapStagger([]);
-  const [phone, setPhone] = useState("+998901112233");
-  const [password, setPassword] = useState("owner123");
+  const [phone, setPhone] = useState(() => getSavedUser()?.phone ?? "+998");
+  const [password, setPassword] = useState("");
   const [serverUrl, setServerUrl] = useState(getApiBase());
   const [showServer, setShowServer] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -39,6 +42,11 @@ export default function LoginScreen({ onLoggedIn }: { onLoggedIn: (u: AuthUser) 
       </div>
 
       <form onSubmit={handleSubmit} className="gsap-item bg-white text-slate-900 rounded-3xl p-6 shadow-2xl space-y-4">
+        {expired && !error && (
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
+            Sessiya muddati tugadi. Qayta kiring, yuborilmagan savdolaringiz telefonda saqlangan.
+          </div>
+        )}
         {error && (
           <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
             {error}
@@ -103,7 +111,7 @@ export default function LoginScreen({ onLoggedIn }: { onLoggedIn: (u: AuthUser) 
           <ArrowRight className="w-4 h-4" />
         </button>
 
-        <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
+        {import.meta.env.DEV && <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
           <button
             type="button"
             onClick={() => {
@@ -124,7 +132,7 @@ export default function LoginScreen({ onLoggedIn }: { onLoggedIn: (u: AuthUser) 
           >
             Xodim (demo)
           </button>
-        </div>
+        </div>}
       </form>
     </div>
   );

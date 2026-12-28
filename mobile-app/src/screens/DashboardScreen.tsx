@@ -11,15 +11,19 @@ import {
   MessageSquare,
 } from "lucide-react";
 import { db, type LocalSale } from "../lib/db";
-import { formatUZS } from "../lib/sync";
+import { can, getShopMeta, type AuthUser } from "../lib/sync";
+import { formatUZS, localDate } from "../lib/util";
 import { useGsapStagger } from "../lib/motion";
+import { PAYMENT_LABELS } from "./SalesScreen";
 
 interface Props {
+  user: AuthUser;
+  onOpenSales: () => void;
   onTabChange: (tab: "dashboard" | "pos" | "inventory" | "nasiya" | "more") => void;
   refreshTick: number;
 }
 
-export default function DashboardScreen({ onTabChange, refreshTick }: Props) {
+export default function DashboardScreen({ user, onOpenSales, onTabChange, refreshTick }: Props) {
   const [stats, setStats] = useState({
     todaySales: 0,
     todayCash: 0,
@@ -28,32 +32,26 @@ export default function DashboardScreen({ onTabChange, refreshTick }: Props) {
     smsBalance: 0,
   });
   const [recentSales, setRecentSales] = useState<LocalSale[]>([]);
-  const containerRef = useGsapStagger([refreshTick]);
+  const containerRef = useGsapStagger([]);
 
   useEffect(() => {
     async function load() {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = localDate();
       const [sales, debts, products] = await Promise.all([
         db.sales.toArray(),
         db.debts.toArray(),
         db.products.toArray(),
       ]);
 
-      const todaySalesList = sales.filter((s) => (s.sold_at || "").startsWith(today));
-      const todaySales = todaySalesList.reduce((a, s) => a + s.total_amount, 0);
+      const todaySalesList = sales.filter((s) => localDate(s.sold_at) === today);
+      const todaySales = todaySalesList.reduce((a, s) => a + s.total_amount - s.discount_amount - s.returned_amount, 0);
       const todayCash = todaySalesList.reduce((a, s) => a + s.paid_amount, 0);
       const activeDebt = debts
         .filter((d) => ["OPEN", "PARTIAL", "OVERDUE"].includes(d.status))
         .reduce((a, d) => a + d.remaining_amount, 0);
       const lowStock = products.filter((p) => p.stock_qty <= p.min_stock).length;
 
-      let smsBalance = 0;
-      try {
-        const meta = JSON.parse(localStorage.getItem("mebelpos_shop_meta") || "{}");
-        smsBalance = Number(meta.sms_balance || 0);
-      } catch {
-        // ignore
-      }
+      const smsBalance = getShopMeta()?.sms_balance ?? 0;
 
       setStats({ todaySales, todayCash, activeDebt, lowStock, smsBalance });
       setRecentSales(
@@ -117,10 +115,11 @@ export default function DashboardScreen({ onTabChange, refreshTick }: Props) {
         <h2 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2.5 px-1">
           Tezkor amallar
         </h2>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <button
+            disabled={!can(user, "can_sell")}
             onClick={() => onTabChange("pos")}
-            className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm active:scale-95 transition flex items-center gap-3"
+            className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm active:scale-95 disabled:opacity-40 transition flex items-center gap-3"
           >
             <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
               <ShoppingCart className="w-5 h-5" />
@@ -133,7 +132,7 @@ export default function DashboardScreen({ onTabChange, refreshTick }: Props) {
 
           <button
             onClick={() => onTabChange("inventory")}
-            className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm active:scale-95 transition flex items-center gap-3"
+            className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm active:scale-95 disabled:opacity-40 transition flex items-center gap-3"
           >
             <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
               <PackagePlus className="w-5 h-5" />
@@ -145,8 +144,9 @@ export default function DashboardScreen({ onTabChange, refreshTick }: Props) {
           </button>
 
           <button
+            disabled={!can(user, "can_manage_nasiya")}
             onClick={() => onTabChange("nasiya")}
-            className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm active:scale-95 transition flex items-center gap-3"
+            className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm active:scale-95 disabled:opacity-40 transition flex items-center gap-3"
           >
             <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
               <ReceiptText className="w-5 h-5" />
@@ -159,7 +159,7 @@ export default function DashboardScreen({ onTabChange, refreshTick }: Props) {
 
           <button
             onClick={() => onTabChange("more")}
-            className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm active:scale-95 transition flex items-center gap-3"
+            className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm active:scale-95 disabled:opacity-40 transition flex items-center gap-3"
           >
             <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
               <Clock className="w-5 h-5" />
@@ -176,7 +176,9 @@ export default function DashboardScreen({ onTabChange, refreshTick }: Props) {
       <div className="gsap-item">
         <div className="flex items-center justify-between mb-2.5 px-1">
           <h2 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Oxirgi savdolar</h2>
-          <TrendingUp className="w-4 h-4 text-slate-400" />
+          <button type="button" onClick={onOpenSales} className="text-xs font-semibold text-blue-600 inline-flex items-center gap-1">
+            <TrendingUp className="w-4 h-4" /> Hammasi
+          </button>
         </div>
         {recentSales.length === 0 ? (
           <div className="bg-white rounded-2xl p-6 text-center text-sm text-slate-400 border border-slate-200/70">
@@ -191,10 +193,10 @@ export default function DashboardScreen({ onTabChange, refreshTick }: Props) {
               >
                 <div className="min-w-0 pr-3">
                   <div className="text-sm font-semibold text-slate-900 truncate">{s.customer_name}</div>
-                  <div className="text-[11px] text-slate-500 truncate">{s.items_summary || s.payment_type}</div>
+                  <div className="text-[11px] text-slate-500 truncate">{s.items.map((i) => i.name).join(", ")}</div>
                 </div>
                 <div className="text-right shrink-0">
-                  <div className="text-sm font-bold text-slate-900">{formatUZS(s.total_amount)}</div>
+                  <div className="text-sm font-bold text-slate-900">{formatUZS(s.total_amount - s.discount_amount)}</div>
                   <span
                     className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
                       s.debt_amount > 0
@@ -202,7 +204,7 @@ export default function DashboardScreen({ onTabChange, refreshTick }: Props) {
                         : "bg-emerald-50 text-emerald-700"
                     }`}
                   >
-                    {s.debt_amount > 0 ? "Nasiya" : s.payment_type === "CARD" ? "Karta" : "Naqd"}
+                    {s.is_returned ? "Qaytarilgan" : PAYMENT_LABELS[s.payment_type]}
                   </span>
                 </div>
               </div>

@@ -35,3 +35,17 @@ body {
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 }
+
+/* Kompyuterda ilova butun ekranni egallaydi */
+@media (min-width: 1024px) {
+  .app-shell {
+    max-width: none;
+    box-shadow: none;
+  }
+}
+
+input,
+textarea,
+pre {
+  user-select: text;
+}
