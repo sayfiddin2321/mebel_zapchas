@@ -1,0 +1,53 @@
+name: Sinov APK
+
+# Tarqatish uchun emas: vaqtinchalik kalit bilan imzolanadi. Mijozlar uchun: build-apk.yml
+on:
+  push:
+    branches: [main]
+    paths: ["mobile-app/**", ".github/workflows/test-apk.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-apk:
+    runs-on: ubuntu-latest
+    env:
+      MEBELPOS_TEST_APK: "1"
+      VERSION_CODE: ${{ github.run_number }}
+    defaults:
+      run:
+        working-directory: mobile-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Veb qismini yig'ish
+        env:
+          VITE_API_URL: https://api.mebelpos.uz/api/v1
+        run: |
+          npm ci
+          VITE_APP_VERSION_CODE="$VERSION_CODE" VITE_APP_VERSION_NAME="sinov-$VERSION_CODE" npm run build
+      - name: APK yig'ish
+        run: |
+          npx cap add android
+          npx cap sync android
+          sed -i "s/versionCode .*/versionCode $VERSION_CODE/; s/versionName .*/versionName \"sinov-$VERSION_CODE\"/" android/app/build.gradle
+          manifest=android/app/src/main/AndroidManifest.xml
+          sed -i 's#</manifest>#    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n</manifest>#; s#<application#<application android:usesCleartextTraffic="true"#' "$manifest"
+          grep -q "permission.CAMERA" "$manifest"
+          grep -q "usesCleartextTraffic" "$manifest"
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/mebelpos-sinov-$VERSION_CODE.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mebelpos-sinov-apk
+          path: ${{ runner.temp }}/mebelpos-sinov-*.apk
