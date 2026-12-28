@@ -178,7 +178,7 @@ class SyncPullView(APIView):
                 DebtSerializer,
                 scoped(Debt)
                 .filter(Q(remaining_amount__gt=0) | Q(updated_at__gte=history))
-                .select_related("customer")
+                .select_related("customer", "sale")
                 .prefetch_related("payments__received_by", "scheduled_sms"),
             )
         if user_can(user, "can_manage_expenses"):

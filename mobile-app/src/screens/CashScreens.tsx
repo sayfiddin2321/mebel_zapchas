@@ -3,7 +3,7 @@ import { db, enqueueOp, makeUuid, type LocalExpense, type LocalShift, type SyncQ
 import { api } from "../lib/api";
 import { discardOp, retryFailed, type AuthUser } from "../lib/sync";
 import { formatUZS, localDateTime, parseNum, round2 } from "../lib/util";
-import { Btn, cardCls, Chip, Empty, Field, inputCls, NumInput, ScreenHeader, toast, toastError, useBusy } from "../components/ui";
+import { Btn, cardCls, Chip, confirmAsk, Empty, Field, inputCls, NumInput, ScreenHeader, toast, toastError, useBusy } from "../components/ui";
 
 export interface PageProps {
   user: AuthUser;
@@ -51,8 +51,8 @@ export function CashScreen({ user, onBack, onDataChanged, refreshTick }: PagePro
       onDataChanged();
     });
 
-  const cancel = (e: LocalExpense) => {
-    if (!window.confirm(`${formatUZS(e.amount)} xarajat bekor qilinsinmi? Pul kassaga qaytariladi.`)) return;
+  const cancel = async (e: LocalExpense) => {
+    if (!(await confirmAsk("Xarajat bekor qilinsinmi?", `${formatUZS(e.amount)} kassaga qaytariladi.`))) return;
     run(async () => {
       await api(`/sales/expenses/${e.id}/`, "DELETE");
       toast("Xarajat bekor qilindi");
@@ -61,8 +61,8 @@ export function CashScreen({ user, onBack, onDataChanged, refreshTick }: PagePro
   };
 
   return (
-    <div className="p-4 pb-28 space-y-3 lg:max-w-3xl">
-      <ScreenHeader title="Xarajat va kassa" onBack={onBack} />
+    <div className="p-4 pt-1 pb-32 space-y-3 lg:max-w-3xl">
+      <ScreenHeader title="Kirim-chiqim va kassa" onBack={onBack} />
       {balance && (
         <div className="grid grid-cols-2 gap-3">
           <Stat label="Naqd kassa" value={formatUZS(balance.cash_balance)} />
@@ -98,7 +98,7 @@ export function CashScreen({ user, onBack, onDataChanged, refreshTick }: PagePro
           </div>
           <div className="text-right shrink-0">
             <div className="text-sm font-bold text-rose-600">-{formatUZS(e.amount)}</div>
-            {e.id && user.role === "SHOP_OWNER" && <button type="button" onClick={() => cancel(e)} className="text-[11px] text-slate-400 underline">Bekor qilish</button>}
+            {e.id && user.role === "SHOP_OWNER" && <button type="button" onClick={() => cancel(e)} className="text-xs text-slate-400 underline">Bekor qilish</button>}
           </div>
         </div>
       ))}
@@ -108,8 +108,8 @@ export function CashScreen({ user, onBack, onDataChanged, refreshTick }: PagePro
 
 export const Stat = ({ label, value, tone = "" }: { label: string; value: string; tone?: string }) => (
   <div className={cardCls}>
-    <div className="text-[11px] text-slate-500">{label}</div>
-    <div className={`text-base font-bold mt-0.5 ${tone || "text-slate-900"}`}>{value}</div>
+    <div className="text-xs text-slate-500">{label}</div>
+    <div className={`text-lg tracking-tight font-bold mt-0.5 ${tone || "text-slate-900"}`}>{value}</div>
   </div>
 );
 
@@ -151,7 +151,7 @@ export function ShiftScreen({ user, onBack, onDataChanged, refreshTick }: PagePr
     });
 
   return (
-    <div className="p-4 pb-28 space-y-3 lg:max-w-3xl">
+    <div className="p-4 pt-1 pb-32 space-y-3 lg:max-w-3xl">
       <ScreenHeader title="Kassa smenasi" onBack={onBack} />
       <div className={`${cardCls} space-y-3`}>
         <div className="text-sm">
@@ -198,7 +198,7 @@ export function QueueScreen({ onBack, onDataChanged, refreshTick }: PageProps) {
   const failed = ops.filter((o) => o.status === "FAILED");
 
   return (
-    <div className="p-4 pb-28 space-y-3 lg:max-w-3xl">
+    <div className="p-4 pt-1 pb-32 space-y-3 lg:max-w-3xl">
       <ScreenHeader title="Yuborilmagan amallar" onBack={onBack} />
       {ops.length === 0 && <Empty>Hammasi serverga yuborilgan</Empty>}
       {failed.length > 0 && (
@@ -219,10 +219,10 @@ export function QueueScreen({ onBack, onDataChanged, refreshTick }: PageProps) {
               type="button"
               disabled={busy}
               className="text-xs text-slate-500 underline"
-              onClick={() =>
-                window.confirm("Bu amal butunlay o'chirilsinmi? Uni qaytarib bo'lmaydi.") &&
-                run(async () => { await discardOp(op); await load(); onDataChanged(); })
-              }
+              onClick={async () => {
+                if (!(await confirmAsk("Amal o'chirilsinmi?", "Uni qaytarib bo'lmaydi."))) return;
+                run(async () => { await discardOp(op); await load(); onDataChanged(); });
+              }}
             >
               O&apos;chirish
             </button>

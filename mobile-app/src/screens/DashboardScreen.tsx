@@ -1,217 +1,179 @@
 import { useEffect, useState } from "react";
-import {
-  TrendingUp,
-  Wallet,
-  AlertTriangle,
-  Banknote,
-  ShoppingCart,
-  PackagePlus,
-  ReceiptText,
-  Clock,
-  MessageSquare,
-} from "lucide-react";
+import { AlertTriangle, Banknote, BarChart3, CalendarClock, ChevronRight, CreditCard, HandCoins, PackagePlus, Plus, ShoppingCart, Users, Wallet } from "lucide-react";
 import { db, type LocalSale } from "../lib/db";
-import { can, getShopMeta, type AuthUser } from "../lib/sync";
-import { formatUZS, localDate } from "../lib/util";
+import { can, type AuthUser } from "../lib/sync";
+import { addDays, formatUZS, localDate, localTime } from "../lib/util";
 import { useGsapStagger } from "../lib/motion";
+import { Avatar, Btn, cardCls, Empty } from "../components/ui";
 import { PAYMENT_LABELS } from "./SalesScreen";
+import type { Page } from "../App";
 
 interface Props {
   user: AuthUser;
-  onOpenSales: () => void;
+  onOpen: (page: Page) => void;
   onTabChange: (tab: "dashboard" | "pos" | "inventory" | "nasiya" | "more") => void;
   refreshTick: number;
 }
 
-export default function DashboardScreen({ user, onOpenSales, onTabChange, refreshTick }: Props) {
-  const [stats, setStats] = useState({
-    todaySales: 0,
-    todayCash: 0,
-    activeDebt: 0,
-    lowStock: 0,
-    smsBalance: 0,
-  });
-  const [recentSales, setRecentSales] = useState<LocalSale[]>([]);
-  const containerRef = useGsapStagger([]);
+const WEEKDAYS = ["Ya", "Du", "Se", "Ch", "Pa", "Ju", "Sh"];
+const net = (s: LocalSale) => s.total_amount - s.discount_amount - s.returned_amount;
+
+export default function DashboardScreen({ user, onOpen, onTabChange, refreshTick }: Props) {
+  const [data, setData] = useState({ today: 0, count: 0, cash: 0, card: 0, credit: 0, activeDebt: 0, dueDebts: 0, lowStock: 0 });
+  const [week, setWeek] = useState<Array<{ date: string; total: number }>>([]);
+  const [recent, setRecent] = useState<LocalSale[]>([]);
+  const ref = useGsapStagger([]);
 
   useEffect(() => {
-    async function load() {
+    (async () => {
       const today = localDate();
       const [sales, debts, products] = await Promise.all([
-        db.sales.toArray(),
+        db.sales.orderBy("sold_at").reverse().toArray(),
         db.debts.toArray(),
         db.products.toArray(),
       ]);
-
-      const todaySalesList = sales.filter((s) => localDate(s.sold_at) === today);
-      const todaySales = todaySalesList.reduce((a, s) => a + s.total_amount - s.discount_amount - s.returned_amount, 0);
-      const todayCash = todaySalesList.reduce((a, s) => a + s.paid_amount, 0);
-      const activeDebt = debts
-        .filter((d) => ["OPEN", "PARTIAL", "OVERDUE"].includes(d.status))
-        .reduce((a, d) => a + d.remaining_amount, 0);
-      const lowStock = products.filter((p) => p.stock_qty <= p.min_stock).length;
-
-      const smsBalance = getShopMeta()?.sms_balance ?? 0;
-
-      setStats({ todaySales, todayCash, activeDebt, lowStock, smsBalance });
-      setRecentSales(
-        [...sales]
-          .sort((a, b) => (b.sold_at || "").localeCompare(a.sold_at || ""))
-          .slice(0, 5)
-      );
-    }
-    load();
+      const days = Array.from({ length: 7 }, (_, i) => addDays(i - 6));
+      const totals = new Map(days.map((d) => [d, 0]));
+      for (const s of sales) {
+        const day = localDate(s.sold_at);
+        if (totals.has(day)) totals.set(day, totals.get(day)! + net(s));
+      }
+      const mine = sales.filter((s) => localDate(s.sold_at) === today && !s.is_returned);
+      const open = debts.filter((d) => ["OPEN", "PARTIAL", "OVERDUE"].includes(d.status));
+      const sum = (rows: LocalSale[], pick: (s: LocalSale) => number) => rows.reduce((a, s) => a + pick(s), 0);
+      setWeek(days.map((date) => ({ date, total: totals.get(date)! })));
+      setRecent(sales.slice(0, 6));
+      setData({
+        today: totals.get(today)!,
+        count: mine.length,
+        cash: sum(mine, (s) => s.paid_cash),
+        card: sum(mine, (s) => s.paid_card),
+        credit: sum(mine, (s) => s.debt_amount),
+        activeDebt: open.reduce((a, d) => a + d.remaining_amount, 0),
+        dueDebts: open.filter((d) => d.due_date <= today).length,
+        lowStock: products.filter((p) => p.stock_qty <= p.min_stock).length,
+      });
+    })();
   }, [refreshTick]);
 
+  const max = Math.max(1, ...week.map((d) => d.total));
+  const seesDebts = can(user, "can_manage_nasiya");
+  const actions = [
+    { label: "Kirim", icon: PackagePlus, tone: "bg-sky-100 text-sky-800", run: () => onTabChange("inventory"), show: can(user, "can_stock_in") },
+    { label: "Xarajat", icon: Banknote, tone: "bg-rose-100 text-rose-800", run: () => onOpen("cash"), show: can(user, "can_manage_expenses") },
+    { label: "Nasiya", icon: HandCoins, tone: "bg-amber-100 text-amber-800", run: () => onTabChange("nasiya"), show: seesDebts },
+    { label: "Xodimlar", icon: Users, tone: "bg-violet-100 text-violet-800", run: () => onOpen("staff"), show: user.role === "SHOP_OWNER" },
+    { label: "Hisobot", icon: BarChart3, tone: "bg-teal-100 text-teal-800", run: () => onOpen("reports"), show: can(user, "can_view_reports") },
+  ]
+    .filter((a) => a.show)
+    .slice(0, 4);
+
+  const alert = (icon: typeof Wallet, tone: string, title: string, text: string, run: () => void) => {
+    const Icon = icon;
+    return (
+      <button type="button" onClick={run} className={`gsap-item w-full text-left p-3.5 rounded-2xl flex items-center gap-3 ${tone}`}>
+        <Icon className="w-6 h-6 shrink-0" />
+        <span className="flex-1 min-w-0">
+          <span className="block text-sm font-semibold">{title}</span>
+          <span className="block text-xs opacity-80">{text}</span>
+        </span>
+        <ChevronRight className="w-5 h-5 opacity-60" />
+      </button>
+    );
+  };
+
   return (
-    <div ref={containerRef} className="p-4 space-y-5 pb-28">
-      {/* Hero Summary Card */}
-      <div className="gsap-item rounded-3xl bg-slate-950 text-white p-5 shadow-lg relative overflow-hidden">
-        <div className="absolute -right-8 -top-8 w-36 h-36 rounded-full bg-blue-600/20 blur-2xl pointer-events-none" />
-        <div className="flex items-center justify-between text-xs text-slate-400">
-          <span>Bugungi umumiy savdo</span>
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200">
-            <MessageSquare className="w-3 h-3 text-emerald-400" /> SMS: {stats.smsBalance}
-          </span>
-        </div>
-        <div className="text-3xl font-bold tracking-tight mt-2">{formatUZS(stats.todaySales)}</div>
-        <div className="grid grid-cols-2 gap-3 mt-4 pt-4 border-t border-white/10">
-          <div>
-            <div className="text-[11px] text-slate-400 flex items-center gap-1">
-              <Banknote className="w-3.5 h-3.5 text-emerald-400" /> Naqd / Karta tushum
-            </div>
-            <div className="text-sm font-semibold mt-0.5 text-emerald-300">{formatUZS(stats.todayCash)}</div>
+    <div ref={ref} className="p-4 pt-1 pb-32 lg:pb-8 grid gap-4 lg:grid-cols-[minmax(0,1fr)_400px] items-start">
+      <div className="space-y-4 min-w-0">
+        <section className="gsap-item hero p-5 lg:p-7">
+          <div className="flex justify-between text-xs text-brand-100">
+            <span>{user.role === "EMPLOYEE" && !can(user, "can_view_reports") ? "Mening bugungi savdom" : "Bugungi savdo"}</span>
+            <span>{data.count} ta chek</span>
           </div>
-          <div>
-            <div className="text-[11px] text-slate-400 flex items-center gap-1">
-              <Wallet className="w-3.5 h-3.5 text-amber-400" /> Jami faol nasiya
-            </div>
-            <div className="text-sm font-semibold mt-0.5 text-amber-300">{formatUZS(stats.activeDebt)}</div>
-          </div>
-        </div>
-      </div>
-
-      {/* Low Stock Alert */}
-      {stats.lowStock > 0 && (
-        <button
-          onClick={() => onTabChange("inventory")}
-          className="gsap-item w-full text-left p-3.5 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-between"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center">
-              <AlertTriangle className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="text-sm font-semibold text-amber-950">Kam qolgan mahsulotlar</div>
-              <div className="text-xs text-amber-700">{stats.lowStock} xil tovar minimal qoldiqdan past</div>
-            </div>
-          </div>
-          <span className="text-xs font-semibold text-amber-800">Ko&apos;rish →</span>
-        </button>
-      )}
-
-      {/* Quick Actions */}
-      <div className="gsap-item">
-        <h2 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2.5 px-1">
-          Tezkor amallar
-        </h2>
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <button
-            disabled={!can(user, "can_sell")}
-            onClick={() => onTabChange("pos")}
-            className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm active:scale-95 disabled:opacity-40 transition flex items-center gap-3"
-          >
-            <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-              <ShoppingCart className="w-5 h-5" />
-            </div>
-            <div className="text-left">
-              <div className="text-sm font-bold text-slate-900">Yangi savdo</div>
-              <div className="text-[11px] text-slate-500">Naqd / Nasiya</div>
-            </div>
-          </button>
-
-          <button
-            onClick={() => onTabChange("inventory")}
-            className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm active:scale-95 disabled:opacity-40 transition flex items-center gap-3"
-          >
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-              <PackagePlus className="w-5 h-5" />
-            </div>
-            <div className="text-left">
-              <div className="text-sm font-bold text-slate-900">Ombor / Kirim</div>
-              <div className="text-[11px] text-slate-500">Qoldiq va joyi</div>
-            </div>
-          </button>
-
-          <button
-            disabled={!can(user, "can_manage_nasiya")}
-            onClick={() => onTabChange("nasiya")}
-            className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm active:scale-95 disabled:opacity-40 transition flex items-center gap-3"
-          >
-            <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-              <ReceiptText className="w-5 h-5" />
-            </div>
-            <div className="text-left">
-              <div className="text-sm font-bold text-slate-900">Nasiyalar</div>
-              <div className="text-[11px] text-slate-500">5-SMS eslatma</div>
-            </div>
-          </button>
-
-          <button
-            onClick={() => onTabChange("more")}
-            className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm active:scale-95 disabled:opacity-40 transition flex items-center gap-3"
-          >
-            <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
-              <Clock className="w-5 h-5" />
-            </div>
-            <div className="text-left">
-              <div className="text-sm font-bold text-slate-900">Keldi-Ketdi</div>
-              <div className="text-[11px] text-slate-500">Davomat &amp; Oylik</div>
-            </div>
-          </button>
-        </div>
-      </div>
-
-      {/* Recent Sales */}
-      <div className="gsap-item">
-        <div className="flex items-center justify-between mb-2.5 px-1">
-          <h2 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Oxirgi savdolar</h2>
-          <button type="button" onClick={onOpenSales} className="text-xs font-semibold text-blue-600 inline-flex items-center gap-1">
-            <TrendingUp className="w-4 h-4" /> Hammasi
-          </button>
-        </div>
-        {recentSales.length === 0 ? (
-          <div className="bg-white rounded-2xl p-6 text-center text-sm text-slate-400 border border-slate-200/70">
-            Hali savdo amalga oshirilmagan
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {recentSales.map((s) => (
-              <div
-                key={s.client_uuid}
-                className="bg-white rounded-2xl p-3.5 border border-slate-200/70 flex items-center justify-between"
-              >
-                <div className="min-w-0 pr-3">
-                  <div className="text-sm font-semibold text-slate-900 truncate">{s.customer_name}</div>
-                  <div className="text-[11px] text-slate-500 truncate">{s.items.map((i) => i.name).join(", ")}</div>
+          <div className="text-[34px] leading-tight lg:text-5xl font-bold tracking-tight mt-1">{formatUZS(data.today)}</div>
+          <div className="grid grid-cols-3 gap-2 mt-5">
+            {([["Naqd", data.cash, Banknote], ["Karta", data.card, CreditCard], ["Nasiya", data.credit, HandCoins]] as const).map(([label, value, Icon]) => (
+              <div key={label} className="rounded-2xl bg-white/10 p-3 min-w-0">
+                <div className="flex items-center gap-1.5 text-xs text-brand-100">
+                  <Icon className="w-4 h-4" /> {label}
                 </div>
-                <div className="text-right shrink-0">
-                  <div className="text-sm font-bold text-slate-900">{formatUZS(s.total_amount - s.discount_amount)}</div>
-                  <span
-                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
-                      s.debt_amount > 0
-                        ? "bg-amber-50 text-amber-700"
-                        : "bg-emerald-50 text-emerald-700"
-                    }`}
-                  >
-                    {s.is_returned ? "Qaytarilgan" : PAYMENT_LABELS[s.payment_type]}
-                  </span>
-                </div>
+                <div className="text-sm font-bold mt-1 truncate">{Math.round(value).toLocaleString("ru-RU")}</div>
               </div>
             ))}
           </div>
+        </section>
+
+        {can(user, "can_sell") && (
+          <Btn className="gsap-item !py-4 !text-base" onClick={() => onTabChange("pos")}>
+            <Plus className="w-5 h-5" /> Yangi savdo
+          </Btn>
         )}
+
+        {actions.length > 0 && (
+          <div className="gsap-item grid grid-flow-col auto-cols-fr gap-2">
+            {actions.map(({ label, icon: Icon, tone, run }) => (
+              <button key={label} type="button" onClick={run} className="bg-white rounded-2xl shadow-sm py-3.5 flex flex-col items-center gap-2 text-xs font-semibold active:scale-95 transition">
+                <span className={`w-11 h-11 rounded-2xl flex items-center justify-center ${tone}`}>
+                  <Icon className="w-5 h-5" />
+                </span>
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {seesDebts && data.dueDebts > 0 && alert(CalendarClock, "bg-rose-50 text-rose-900", `${data.dueDebts} ta nasiya muddati keldi`, "Bugun yoki undan oldin qaytarilishi kerak edi", () => onTabChange("nasiya"))}
+        {data.lowStock > 0 && alert(AlertTriangle, "bg-amber-50 text-amber-900", `${data.lowStock} xil tovar tugayapti`, "Minimal qoldiqqa tushgan", () => onTabChange("inventory"))}
+        {seesDebts && data.activeDebt > 0 && alert(Wallet, "bg-white shadow-sm text-slate-900", formatUZS(data.activeDebt), "Mijozlardagi jami nasiya", () => onTabChange("nasiya"))}
+
+        <section className={`gsap-item ${cardCls}`}>
+          <h2 className="text-sm font-bold mb-4">Oxirgi 7 kun</h2>
+          <div className="flex items-end gap-2 h-32" role="img" aria-label="Oxirgi 7 kunlik savdo">
+            {week.map((d) => (
+              <div key={d.date} title={`${d.date}: ${formatUZS(d.total)}`} className="flex-1 h-full flex flex-col items-center justify-end gap-2">
+                <div
+                  className={`w-full max-w-10 rounded-lg ${d.date === localDate() ? "bg-brand-600" : "bg-brand-200"}`}
+                  style={{ height: `${Math.max(4, (Math.max(0, d.total) / max) * 100)}%` }}
+                />
+                <span className="text-xs text-slate-500">{WEEKDAYS[new Date(`${d.date}T12:00`).getDay()]}</span>
+              </div>
+            ))}
+          </div>
+        </section>
       </div>
+
+      <section className="gsap-item min-w-0">
+        <div className="flex items-center justify-between mb-2.5 px-1">
+          <h2 className="text-base font-bold">Oxirgi savdolar</h2>
+          <button type="button" onClick={() => onOpen("sales")} className="text-xs font-semibold text-brand-700">
+            Hammasi
+          </button>
+        </div>
+        {recent.length === 0 ? (
+          <Empty>
+            <ShoppingCart className="w-8 h-8 mx-auto mb-2 text-slate-300" />
+            Bugun birinchi savdoni qiling
+          </Empty>
+        ) : (
+          <div className="bg-white rounded-2xl shadow-sm divide-y divide-slate-100">
+            {recent.map((s) => (
+              <button key={s.client_uuid} type="button" onClick={() => onOpen("sales")} className="w-full text-left p-3.5 flex items-center gap-3">
+                <Avatar name={s.customer_phone ? s.customer_name : s.items[0]?.name ?? "?"} />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold truncate">{s.customer_phone ? s.customer_name : s.items.map((i) => i.name).join(", ")}</span>
+                  <span className="block text-xs text-slate-500">
+                    {localDate(s.sold_at) === localDate() ? localTime(s.sold_at) : localDate(s.sold_at)} · {s.is_returned ? "Qaytarilgan" : PAYMENT_LABELS[s.payment_type]}
+                  </span>
+                </span>
+                <span className="text-right shrink-0">
+                  <b className={`block text-sm ${s.is_returned ? "line-through text-slate-400" : ""}`}>{formatUZS(s.total_amount - s.discount_amount)}</b>
+                  {s.debt_amount > 0 && !s.is_returned && <span className="text-xs text-amber-700">qarz {formatUZS(s.debt_amount)}</span>}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

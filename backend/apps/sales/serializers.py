@@ -80,6 +80,7 @@ class SaleSerializer(serializers.ModelSerializer):
     due_date = serializers.DateField(write_only=True, required=False, allow_null=True)
     customer_full_name = serializers.CharField(write_only=True, required=False, allow_blank=True)
     customer_phone_input = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    customer_address_input = serializers.CharField(write_only=True, required=False, allow_blank=True, max_length=255)
 
     class Meta:
         model = Sale
@@ -109,6 +110,7 @@ class SaleSerializer(serializers.ModelSerializer):
             "due_date",
             "customer_full_name",
             "customer_phone_input",
+            "customer_address_input",
             "created_at",
         ]
         read_only_fields = [
@@ -127,6 +129,7 @@ class SaleSerializer(serializers.ModelSerializer):
             customer=validated_data.get("customer"),
             customer_name=validated_data.get("customer_full_name", ""),
             customer_phone=validated_data.get("customer_phone_input", ""),
+            customer_address=validated_data.get("customer_address_input", ""),
             due_date=validated_data.get("due_date"),
             note=validated_data.get("note", ""),
             sold_at=validated_data.get("sold_at"),

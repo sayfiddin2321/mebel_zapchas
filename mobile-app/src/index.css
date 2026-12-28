@@ -1,3 +1,4 @@
+@import "@fontsource-variable/inter";
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -16,39 +17,42 @@ html.lenis body {
 }
 
 body {
-  background: #f4f6fa;
-  color: #0b1220;
+  background: #f3f6f6;
+  color: #0a2429;
+  font-variant-numeric: tabular-nums;
   -webkit-tap-highlight-color: transparent;
-}
-
-/* components qatlamida: ekranlar fonni utility klass bilan almashtira oladi */
-@layer components {
-  .app-frame {
-    max-width: 480px;
-    margin: 0 auto;
-    min-height: 100dvh;
-    background: #f8fafc;
-    position: relative;
-    box-shadow: 0 0 60px rgba(15, 23, 42, 0.08);
-  }
-}
-
-.glass-bar {
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-}
-
-/* Kompyuterda ilova butun ekranni egallaydi */
-@media (min-width: 1024px) {
-  .app-shell {
-    max-width: none;
-    box-shadow: none;
-  }
 }
 
 input,
 textarea,
 pre {
   user-select: text;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@layer components {
+  .hero {
+    @apply rounded-3xl text-white shadow-lift;
+    background: radial-gradient(120% 140% at 100% 0%, #1d958d 0%, #0e5f5b 42%, #113a40 100%);
+  }
+}
+
+@keyframes sheet-up {
+  from {
+    transform: translateY(40px);
+  }
+}
+
+.sheet {
+  animation: sheet-up 0.22s ease-out;
+  padding-bottom: max(20px, env(safe-area-inset-bottom));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet {
+    animation: none;
+  }
 }

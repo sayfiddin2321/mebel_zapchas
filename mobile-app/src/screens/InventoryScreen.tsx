@@ -5,7 +5,7 @@ import { api, apiRaw } from "../lib/api";
 import { can, type AuthUser } from "../lib/sync";
 import { saveBlob } from "../lib/files";
 import { formatUZS, parseNum, round2, round3 } from "../lib/util";
-import { Btn, cardCls, Chip, Empty, Field, inputCls, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
+import { ask, Btn, cardCls, Chip, confirmAsk, Empty, Field, inputCls, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
 import Scanner from "../components/Scanner";
 
 interface Props {
@@ -56,7 +56,7 @@ export default function InventoryScreen({ user, onDataChanged, refreshTick }: Pr
   };
 
   return (
-    <div className="p-4 pb-28 space-y-3">
+    <div className="p-4 pt-1 pb-32 space-y-3">
       <SearchBox value={query} onChange={setQuery} placeholder="Mahsulot, shtrix-kod yoki joy (A-01)..." />
       <div className="flex flex-wrap gap-2">
         {canManage && (
@@ -97,11 +97,11 @@ export default function InventoryScreen({ user, onDataChanged, refreshTick }: Pr
                   <div className="text-sm font-bold text-slate-900">{p.name}</div>
                   <div className="flex flex-wrap items-center gap-2 mt-1">
                     {p.warehouse_location && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 text-[11px] font-semibold">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 text-xs font-semibold">
                         <MapPin className="w-3 h-3" /> {p.warehouse_location}
                       </span>
                     )}
-                    {p.barcode && <span className="text-[11px] font-mono text-slate-400">#{p.barcode}</span>}
+                    {p.barcode && <span className="text-xs font-mono text-slate-400">#{p.barcode}</span>}
                   </div>
                 </div>
                 <span className={`px-2.5 py-1 rounded-xl text-xs font-bold shrink-0 ${low ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}`}>
@@ -169,7 +169,7 @@ function ProductSheet({ product, units, categories, canCost, onClose, onDone }: 
 
   async function pickCategory(value: string) {
     if (value !== "new") return setForm({ ...form, category: value });
-    const name = window.prompt("Yangi kategoriya nomi")?.trim();
+    const name = (await ask({ title: "Yangi kategoriya", label: "Nomi", ok: "Qo'shish" }))?.trim();
     if (!name) return;
     run(async () => {
       const created = await api<LocalCategory>("/inventory/categories/", "POST", { name });
@@ -230,13 +230,18 @@ function ProductSheet({ product, units, categories, canCost, onClose, onDone }: 
       onDone();
     });
 
-  const adjust = (kind: "count" | "write-off") => {
-    const raw = window.prompt(
-      kind === "count" ? `Haqiqiy sanalgan qoldiq (${product!.base_unit_name}). Tizimda: ${product!.stock_qty}` : `Hisobdan chiqariladigan miqdor (${product!.base_unit_name})`
-    );
+  const adjust = async (kind: "count" | "write-off") => {
+    const raw = await ask({
+      title: kind === "count" ? "Ombor sanog'i" : "Hisobdan chiqarish",
+      text: `${product!.name}. Tizimda: ${product!.stock_qty} ${product!.base_unit_name}`,
+      label: kind === "count" ? "Haqiqiy sanalgan miqdor" : "Chiqariladigan miqdor",
+      type: "number",
+      ok: "Davom etish",
+    });
     if (raw === null || raw.trim() === "") return;
     const value = parseNum(raw);
-    const note = window.prompt("Izoh (masalan: yirtilgan, sanoq)") ?? "";
+    const note = await ask({ title: "Izoh", label: "Masalan: yirtilgan, oylik sanoq" });
+    if (note === null) return;
     run(async () => {
       if (kind === "count") await api("/inventory/inventory-counts/", "POST", { product: product!.id, actual_qty: value, note });
       else await api(`/inventory/products/${product!.id}/write-off/`, "POST", { quantity: value, note });
@@ -245,8 +250,8 @@ function ProductSheet({ product, units, categories, canCost, onClose, onDone }: 
     });
   };
 
-  const remove = () => {
-    if (!window.confirm(`"${product!.name}" o'chirilsinmi? Savdo tarixi saqlanadi.`)) return;
+  const remove = async () => {
+    if (!(await confirmAsk("Mahsulot o'chirilsinmi?", `${product!.name}. Savdo tarixi saqlanadi.`))) return;
     run(async () => {
       await api(`/inventory/products/${product!.id}/`, "DELETE");
       toast("Mahsulot o'chirildi");

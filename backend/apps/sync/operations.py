@@ -174,6 +174,7 @@ def sale_create(shop, user, op_uuid, p):
         customer=resolve(Customer, shop, p.get("customer_id"), p.get("customer_uuid")),
         customer_name=p.get("customer_name", ""),
         customer_phone=p.get("customer_phone", ""),
+        customer_address=p.get("customer_address", ""),
         due_date=parse_date(p["due_date"]) if p.get("due_date") else None,
         note=p.get("note", ""),
         sold_at=p.get("sold_at"),

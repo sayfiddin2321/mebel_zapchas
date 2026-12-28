@@ -33,7 +33,7 @@ export default function SalesScreen({ onBack, onDataChanged, refreshTick }: { on
   const selected = sales.find((s) => s.client_uuid === openUuid) ?? null;
 
   return (
-    <div className="p-4 pb-28 space-y-3">
+    <div className="p-4 pt-1 pb-32 space-y-3">
       <ScreenHeader title="Savdolar tarixi" onBack={onBack} />
       <div className="flex gap-2">
         <SearchBox value={query} onChange={setQuery} placeholder="Chek raqami, mijoz yoki tovar..." />
@@ -52,17 +52,17 @@ export default function SalesScreen({ onBack, onDataChanged, refreshTick }: { on
               <div className="text-sm font-semibold text-slate-900">
                 № {receiptNumber(s)} · {s.customer_name}
               </div>
-              <div className="text-[11px] text-slate-500 truncate">{s.items.map((i) => i.name).join(", ")}</div>
-              <div className="text-[11px] text-slate-400">
+              <div className="text-xs text-slate-500 truncate">{s.items.map((i) => i.name).join(", ")}</div>
+              <div className="text-xs text-slate-400">
                 {localDateTime(s.sold_at)} · {s.sold_by_name}
               </div>
             </div>
             <div className="text-right shrink-0">
               <div className={`text-sm font-bold ${s.is_returned ? "line-through text-slate-400" : ""}`}>{formatUZS(s.total_amount - s.discount_amount)}</div>
-              <div className="text-[11px] text-slate-500">
+              <div className="text-xs text-slate-500">
                 {s.is_returned ? "Qaytarilgan" : s.returned_amount > 0 ? "Qisman qaytgan" : PAYMENT_LABELS[s.payment_type]}
               </div>
-              {!s.synced && <div className="text-[11px] text-amber-600">Yuborilmagan</div>}
+              {!s.synced && <div className="text-xs text-amber-600">Yuborilmagan</div>}
             </div>
           </button>
         ))}

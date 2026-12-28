@@ -11,8 +11,10 @@ import {
   Smartphone,
   LogOut,
   DatabaseBackup,
+  Menu,
+  X,
 } from "lucide-react";
-import { API_BASE, clearAuthSession, getToken } from "@/lib/api";
+import { clearAuthSession, getApiBase, getToken } from "@/lib/api";
 
 const NAV_ITEMS = [
   { href: "/", label: "Bosh sahifa", icon: LayoutDashboard },
@@ -27,6 +29,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
   const router = useRouter();
   const [ready, setReady] = useState(false);
   const [backupLoading, setBackupLoading] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   useEffect(() => {
     const token = getToken();
@@ -41,7 +44,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
     setBackupLoading(true);
     try {
       const token = getToken();
-      const res = await fetch(`${API_BASE}/shops/backup/`, {
+      const res = await fetch(`${getApiBase()}/shops/backup/`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -73,52 +76,94 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
     );
   }
 
-  return (
-    <div className="min-h-screen flex bg-slate-50">
-      <aside className="w-64 bg-slate-900 text-slate-100 flex flex-col shrink-0">
-        <div className="p-5 border-b border-slate-800">
+  const navContent = (
+    <>
+      <div className="p-5 border-b border-slate-800 flex items-center justify-between">
+        <div>
           <div className="text-xl font-bold tracking-tight text-white">MebelPOS</div>
           <div className="text-xs text-slate-400 mt-0.5">Super Admin Panel</div>
         </div>
-        <nav className="flex-1 p-3 space-y-1">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = pathname === item.href;
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition ${
-                  active
-                    ? "bg-blue-600 text-white"
-                    : "text-slate-300 hover:bg-slate-800 hover:text-white"
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                {item.label}
-              </Link>
-            );
-          })}
-        </nav>
-        <div className="p-3 border-t border-slate-800 space-y-2">
-          <button
-            onClick={handleBackup}
-            disabled={backupLoading}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition"
-          >
-            <DatabaseBackup className="w-4 h-4" />
-            {backupLoading ? "Yuklanmoqda..." : "Zaxira nusxa (Backup)"}
-          </button>
-          <button
-            onClick={handleLogout}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-rose-300 hover:bg-rose-950/50 transition"
-          >
-            <LogOut className="w-4 h-4" />
-            Chiqish
-          </button>
+        <button
+          onClick={() => setMobileNavOpen(false)}
+          className="md:hidden p-1.5 rounded-lg text-slate-400 hover:text-white"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
+      <nav className="flex-1 p-3 space-y-1">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = pathname === item.href;
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              onClick={() => setMobileNavOpen(false)}
+              className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition ${
+                active
+                  ? "bg-blue-600 text-white"
+                  : "text-slate-300 hover:bg-slate-800 hover:text-white"
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              {item.label}
+            </Link>
+          );
+        })}
+      </nav>
+      <div className="p-3 border-t border-slate-800 space-y-2">
+        <button
+          onClick={handleBackup}
+          disabled={backupLoading}
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition"
+        >
+          <DatabaseBackup className="w-4 h-4" />
+          {backupLoading ? "Yuklanmoqda..." : "Zaxira nusxa (Backup)"}
+        </button>
+        <button
+          onClick={handleLogout}
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-rose-300 hover:bg-rose-950/50 transition"
+        >
+          <LogOut className="w-4 h-4" />
+          Chiqish
+        </button>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="min-h-screen flex flex-col md:flex-row bg-slate-50">
+      {/* Mobile Header */}
+      <header className="md:hidden bg-slate-900 text-white px-4 py-3 flex items-center justify-between sticky top-0 z-30">
+        <div>
+          <div className="font-bold text-base leading-tight">MebelPOS</div>
+          <div className="text-[11px] text-slate-400">Super Admin</div>
         </div>
+        <button
+          onClick={() => setMobileNavOpen(true)}
+          className="p-2 rounded-lg bg-slate-800 text-white"
+          aria-label="Menyu"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+      </header>
+
+      {/* Mobile Drawer */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-50 md:hidden flex">
+          <div className="w-64 bg-slate-900 text-slate-100 flex flex-col shadow-2xl">
+            {navContent}
+          </div>
+          <div className="flex-1 bg-slate-950/60" onClick={() => setMobileNavOpen(false)} />
+        </div>
+      )}
+
+      {/* Desktop Sidebar */}
+      <aside className="hidden md:flex w-64 bg-slate-900 text-slate-100 flex-col shrink-0">
+        {navContent}
       </aside>
-      <main className="flex-1 p-6 md:p-8 overflow-y-auto">{children}</main>
+
+      <main className="flex-1 p-4 md:p-8 overflow-y-auto">{children}</main>
     </div>
   );
 }

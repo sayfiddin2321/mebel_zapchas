@@ -75,6 +75,28 @@ def period_totals(shop, start, end) -> dict:
     }
 
 
+def cash_flow(shop, start, end) -> list[dict]:
+    """Davr ichidagi haqiqiy pul harakati: qayerdan kirdi, nimaga chiqdi (naqd va karta alohida)."""
+    from apps.sales.models import CashboxTransaction
+
+    rows = (
+        CashboxTransaction.objects.filter(shop=shop, is_deleted=False, **_between("occurred_at", day_range(start, end)))
+        .order_by()
+        .values("direction", "source", "payment_method")
+        .annotate(total=Sum("amount"))
+    )
+    labels = dict(CashboxTransaction.SOURCE_CHOICES)
+    result = {}
+    for r in rows:
+        item = result.setdefault(
+            (r["direction"], r["source"]),
+            {"direction": r["direction"], "source": r["source"], "label": labels[r["source"]], "cash": 0.0, "card": 0.0, "total": 0.0},
+        )
+        item["card" if r["payment_method"] == "CARD" else "cash"] += float(r["total"])
+        item["total"] += float(r["total"])
+    return sorted(result.values(), key=lambda i: -i["total"])
+
+
 def daily_sales(shop, start, end) -> list[dict]:
     rows = (
         Sale.objects.filter(shop=shop, is_deleted=False, **_between("sold_at", day_range(start, end)))

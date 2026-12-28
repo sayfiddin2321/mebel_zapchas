@@ -1,50 +1,143 @@
 import { useEffect, useState } from "react";
-import { Calendar, MessageSquare, Phone } from "lucide-react";
+import { CalendarClock, CheckCircle2, Clock, MapPin, Phone } from "lucide-react";
 import { db, enqueueOp, makeUuid, type LocalDebt } from "../lib/db";
 import { api } from "../lib/api";
-import { addDays, formatUZS, localDate, parseNum, round2 } from "../lib/util";
+import { addDays, formatUZS, localDate, localDateTime, parseNum, round2 } from "../lib/util";
 import { useGsapStagger } from "../lib/motion";
-import { Btn, Chip, Field, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
+import { ask, Avatar, Btn, Chip, Empty, Field, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
 
 const SMS_LABELS: Record<string, string> = { PENDING: "Kutilmoqda", SENDING: "Yuborilmoqda", SENT: "Yuborildi", FAILED: "Xato", CANCELLED: "Bekor" };
+const MONTHS = ["yan", "fev", "mar", "apr", "may", "iyn", "iyl", "avg", "sen", "okt", "noy", "dek"];
+
+type Filter = "ALL" | "OVERDUE" | "TODAY" | "PAID";
 
 interface Props {
   onDataChanged: () => void;
   refreshTick: number;
 }
 
+const niceDate = (iso: string) => `${Number(iso.slice(8, 10))}-${MONTHS[Number(iso.slice(5, 7)) - 1]} ${iso.slice(0, 4)}`;
+
+function dueInfo(d: LocalDebt): { text: string; tone: string } {
+  if (d.status === "PAID") return { text: "Yopilgan", tone: "bg-emerald-100 text-emerald-800" };
+  const days = Math.round((Date.parse(d.due_date) - Date.parse(localDate())) / 86_400_000);
+  if (days < 0) return { text: `${-days} kun o'tdi`, tone: "bg-rose-100 text-rose-800" };
+  if (days === 0) return { text: "Bugun", tone: "bg-amber-200 text-amber-900" };
+  return { text: `${days} kun qoldi`, tone: days <= 3 ? "bg-amber-100 text-amber-900" : "bg-slate-100 text-slate-700" };
+}
+
 export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
   const [debts, setDebts] = useState<LocalDebt[]>([]);
-  const [filter, setFilter] = useState<"ACTIVE" | "PAID">("ACTIVE");
-  const [payingDebt, setPayingDebt] = useState<LocalDebt | null>(null);
-  const [payAmount, setPayAmount] = useState("");
-  const [method, setMethod] = useState<"CASH" | "CARD">("CASH");
+  const [filter, setFilter] = useState<Filter>("ALL");
   const [query, setQuery] = useState("");
-  const { busy, run } = useBusy();
-  const [expandedSms, setExpandedSms] = useState<string | null>(null);
-
-  const ref = useGsapStagger([filter]);
+  const [openUuid, setOpenUuid] = useState<string | null>(null);
+  const ref = useGsapStagger([]);
 
   useEffect(() => {
-    db.debts.toArray().then((rows) => {
-      rows.sort((a, b) => a.due_date.localeCompare(b.due_date));
-      setDebts(rows);
-    });
+    db.debts.toArray().then((rows) => setDebts(rows.sort((a, b) => a.due_date.localeCompare(b.due_date))));
   }, [refreshTick]);
 
+  const today = localDate();
   const active = debts.filter((d) => d.status !== "PAID" && d.status !== "CANCELLED");
-  const all = (filter === "PAID" ? debts.filter((d) => d.status === "PAID") : active).filter((d) =>
-    `${d.customer_name} ${d.customer_phone}`.toLowerCase().includes(query.trim().toLowerCase())
+  const groups: Record<Filter, LocalDebt[]> = {
+    ALL: active,
+    OVERDUE: active.filter((d) => d.due_date < today),
+    TODAY: active.filter((d) => d.due_date === today),
+    PAID: debts.filter((d) => d.status === "PAID"),
+  };
+  const sum = (rows: LocalDebt[]) => rows.reduce((a, d) => a + d.remaining_amount, 0);
+  const found = groups[filter].filter((d) =>
+    `${d.customer_name} ${d.customer_phone} ${d.customer_address ?? ""}`.toLowerCase().includes(query.trim().toLowerCase())
   );
-  const { shown: list, more } = useLimited(all, filter + query);
-  const totalActive = active.reduce((sum, d) => sum + d.remaining_amount, 0);
+  const { shown, more } = useLimited(found, filter + query);
+  const selected = debts.find((d) => d.client_uuid === openUuid) ?? null;
 
-  const amount = round2(parseNum(payAmount));
+  return (
+    <div ref={ref} className="p-4 pt-1 pb-32 lg:pb-8 space-y-4">
+      <section className="gsap-item hero p-5 lg:p-7">
+        <div className="text-xs text-brand-100">Mijozlardagi jami nasiya</div>
+        <div className="text-[34px] leading-tight font-bold tracking-tight mt-1">{formatUZS(sum(active))}</div>
+        <div className="grid grid-cols-2 gap-2 mt-4 max-w-xl">
+          <div className="rounded-2xl bg-white/10 p-3">
+            <div className="text-xs text-brand-100">Muddati o&apos;tgan</div>
+            <div className="text-sm font-bold mt-0.5">{formatUZS(sum(groups.OVERDUE))}</div>
+          </div>
+          <div className="rounded-2xl bg-white/10 p-3">
+            <div className="text-xs text-brand-100">Bugungi muddat</div>
+            <div className="text-sm font-bold mt-0.5">{formatUZS(sum(groups.TODAY))}</div>
+          </div>
+        </div>
+      </section>
 
-  const handlePay = () =>
+      <SearchBox value={query} onChange={setQuery} placeholder="Ism, telefon yoki manzil" />
+      <div className="flex gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 lg:mx-0 lg:px-0">
+        {([["ALL", "Faol"], ["OVERDUE", "Muddati o'tgan"], ["TODAY", "Bugun"], ["PAID", "Yopilgan"]] as Array<[Filter, string]>).map(([id, label]) => (
+          <Chip key={id} active={filter === id} onClick={() => setFilter(id)}>
+            {label} · {groups[id].length}
+          </Chip>
+        ))}
+      </div>
+
+      {shown.length === 0 && <Empty>Bu yerda nasiya yo&apos;q</Empty>}
+      <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3 items-start">
+        {shown.map((d) => {
+          const due = dueInfo(d);
+          const paid = Math.max(0, d.total_amount - d.remaining_amount);
+          return (
+            <button key={d.client_uuid} type="button" onClick={() => setOpenUuid(d.client_uuid)} className="gsap-item text-left bg-white rounded-3xl shadow-sm p-4 space-y-3.5 active:scale-[0.99] transition">
+              <div className="flex items-start gap-3">
+                <Avatar name={d.customer_name} className="w-12 h-12" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-base font-bold leading-tight">{d.customer_name}</div>
+                  <div className="text-xs text-slate-500 mt-0.5">{d.customer_phone}</div>
+                  {d.customer_address && (
+                    <div className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
+                      <MapPin className="w-3.5 h-3.5 shrink-0" /> <span>{d.customer_address}</span>
+                    </div>
+                  )}
+                </div>
+                <span className={`px-2.5 py-1 rounded-full text-xs font-semibold shrink-0 ${due.tone}`}>{due.text}</span>
+              </div>
+              <div className="flex items-end justify-between gap-3">
+                <div>
+                  <div className="text-xs text-slate-500">Qolgan qarz</div>
+                  <div className="text-xl font-bold tracking-tight">{formatUZS(d.remaining_amount)}</div>
+                </div>
+                <div className="text-right text-xs text-slate-500">
+                  Qaytarish sanasi
+                  <div className="text-sm font-semibold text-slate-800">{niceDate(d.due_date)}</div>
+                </div>
+              </div>
+              <div>
+                <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                  <div className="h-full rounded-full bg-brand-500" style={{ width: `${d.total_amount ? Math.min(100, (paid / d.total_amount) * 100) : 0}%` }} />
+                </div>
+                <div className="flex justify-between text-xs text-slate-500 mt-1.5">
+                  <span>To&apos;langan {formatUZS(paid)}</span>
+                  <span>Jami {formatUZS(d.total_amount)}</span>
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+      {more}
+      {selected && <DebtSheet debt={selected} onClose={() => setOpenUuid(null)} onDataChanged={onDataChanged} />}
+    </div>
+  );
+}
+
+function DebtSheet({ debt, onClose, onDataChanged }: { debt: LocalDebt; onClose: () => void; onDataChanged: () => void }) {
+  const [pay, setPay] = useState("");
+  const [method, setMethod] = useState<"CASH" | "CARD">("CASH");
+  const { busy, run } = useBusy();
+  const amount = round2(parseNum(pay));
+  const due = dueInfo(debt);
+  const isOpen = debt.remaining_amount > 0 && debt.status !== "CANCELLED";
+
+  const submit = () =>
     run(async () => {
-      if (!payingDebt) return;
-      const uuid = payingDebt.client_uuid;
+      const uuid = debt.client_uuid;
       const now = new Date().toISOString();
       await db.transaction("rw", [db.debts, db.sync_queue], async () => {
         // Eng so'nggi qoldiqdan hisoblaymiz: oyna ochiq turganda sinxron o'zgartirgan bo'lishi mumkin
@@ -59,14 +152,13 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
           { debt_delta: { [uuid]: -amount } }
         );
       });
-      toast("To'lov qabul qilindi");
-      setPayingDebt(null);
-      setPayAmount("");
+      toast(`${formatUZS(amount)} qabul qilindi`);
+      onClose();
       onDataChanged();
     });
 
-  const reschedule = (debt: LocalDebt) => {
-    const date = window.prompt("Yangi qaytarish sanasi (YYYY-MM-DD)", addDays(7));
+  const reschedule = async () => {
+    const date = await ask({ title: "Muddatni o'zgartirish", label: "Yangi qaytarish sanasi", type: "date", initial: addDays(7) });
     if (!date) return;
     run(async () => {
       await api(`/nasiya/debts/${debt.id}/reschedule/`, "POST", { due_date: date });
@@ -75,162 +167,55 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
     });
   };
 
+  const row = (label: string, value: string) => (
+    <div className="flex justify-between gap-4 text-sm">
+      <span className="text-slate-500 shrink-0">{label}</span>
+      <span className="font-medium text-right">{value}</span>
+    </div>
+  );
+
   return (
-    <div ref={ref} className="p-4 pb-28 space-y-3">
-      <div className="grid grid-cols-2 gap-2 bg-slate-200/70 p-1 rounded-2xl">
-        <button
-          onClick={() => setFilter("ACTIVE")}
-          className={`py-2 rounded-xl text-xs font-bold transition ${
-            filter === "ACTIVE" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
-          }`}
-        >
-          Faol nasiyalar ({debts.filter((d) => d.status !== "PAID" && d.status !== "CANCELLED").length})
-        </button>
-        <button
-          onClick={() => setFilter("PAID")}
-          className={`py-2 rounded-xl text-xs font-bold transition ${
-            filter === "PAID" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
-          }`}
-        >
-          Yopilgan ({debts.filter((d) => d.status === "PAID").length})
-        </button>
+    <Sheet title={debt.customer_name} onClose={onClose}>
+      <div className="flex gap-2">
+        <a href={`tel:${debt.customer_phone}`} className="flex-1 py-3 rounded-2xl bg-brand-50 text-brand-800 text-sm font-semibold flex items-center justify-center gap-2">
+          <Phone className="w-4 h-4" /> Qo&apos;ng&apos;iroq
+        </a>
+        {isOpen && debt.id && (
+          <button type="button" disabled={busy} onClick={reschedule} className="flex-1 py-3 rounded-2xl bg-slate-100 text-slate-700 text-sm font-semibold flex items-center justify-center gap-2">
+            <CalendarClock className="w-4 h-4" /> Muddat
+          </button>
+        )}
       </div>
 
-      <SearchBox value={query} onChange={setQuery} placeholder="Mijoz ismi yoki telefoni..." />
-      {filter === "ACTIVE" && (
-        <div className="text-sm text-slate-600 px-1">
-          Jami qarzdorlik: <b className="text-rose-600">{formatUZS(totalActive)}</b>
+      <div className="space-y-2.5 rounded-2xl bg-slate-50 p-4">
+        {row("Telefon", debt.customer_phone)}
+        {row("Manzil", debt.customer_address || "Kiritilmagan")}
+        {row("Berilgan sana", niceDate(debt.issued_date))}
+        {row("Qaytarish sanasi", niceDate(debt.due_date))}
+        {row("Holati", due.text)}
+        {debt.items_summary && row("Tovarlar", debt.items_summary)}
+        <div className="h-px bg-slate-200" />
+        {row("Jami savdo", formatUZS(debt.total_amount))}
+        {row("Boshida to'lagan", formatUZS(debt.initial_payment))}
+        <div className="flex justify-between text-base font-bold">
+          <span>Qolgan qarz</span>
+          <span className={isOpen ? "text-rose-700" : "text-emerald-700"}>{formatUZS(debt.remaining_amount)}</span>
         </div>
-      )}
+      </div>
 
-      {list.length === 0 ? (
-        <div className="bg-white rounded-2xl p-8 text-center text-sm text-slate-400 border border-slate-200/70">
-          Ushbu bo&apos;limda nasiya yo&apos;q
-        </div>
-      ) : (
-        <div className="grid gap-3 lg:grid-cols-2 xl:grid-cols-3 items-start">
-          {list.map((d) => {
-            const isOverdue = d.status === "OVERDUE" || (d.status !== "PAID" && d.due_date < localDate());
-            const smsList = d.scheduled_sms || [];
-            const isOpen = expandedSms === d.client_uuid;
-
-            return (
-              <div key={d.client_uuid} className="gsap-item bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm space-y-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-base font-bold text-slate-900">{d.customer_name}</div>
-                    <a href={`tel:${d.customer_phone}`} className="inline-flex items-center gap-1 text-xs text-blue-600 font-medium mt-0.5">
-                      <Phone className="w-3 h-3" /> {d.customer_phone}
-                    </a>
-                  </div>
-                  <span
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold ${
-                      d.status === "PAID"
-                        ? "bg-emerald-50 text-emerald-700"
-                        : isOverdue
-                        ? "bg-rose-50 text-rose-700"
-                        : "bg-amber-50 text-amber-800"
-                    }`}
-                  >
-                    <Calendar className="w-3 h-3" />
-                    {d.status === "PAID" ? "Yopilgan" : d.due_date}
-                  </span>
-                </div>
-
-                {d.items_summary && <div className="text-xs text-slate-500">{d.items_summary}</div>}
-
-                <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                  <div>
-                    <div className="text-[11px] text-slate-400">Qolgan qarz (Jami: {formatUZS(d.total_amount)})</div>
-                    <div className={`text-lg font-bold ${d.status === "PAID" ? "text-emerald-600" : "text-rose-600"}`}>
-                      {formatUZS(d.remaining_amount)}
-                    </div>
-                  </div>
-                  {d.status !== "PAID" && (
-                    <button
-                      onClick={() => {
-                        setPayingDebt(d);
-                        setPayAmount(String(d.remaining_amount));
-                      }}
-                      className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold"
-                    >
-                      To&apos;lov qabul
-                    </button>
-                  )}
-                </div>
-
-                {(d.payments || []).length > 0 && (
-                  <div className="space-y-1 text-[11px] text-slate-500">
-                    {d.payments!.map((p) => (
-                      <div key={p.id} className="flex justify-between">
-                        <span>
-                          {localDate(p.paid_at)} · {p.payment_method === "CARD" ? "Karta" : "Naqd"} · {p.received_by_name}
-                        </span>
-                        <b className="text-emerald-700">+{formatUZS(p.amount)}</b>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {d.id && d.status !== "PAID" && (
-                  <button type="button" onClick={() => reschedule(d)} className="text-xs font-semibold text-blue-600">
-                    Muddatni o&apos;zgartirish
-                  </button>
-                )}
-
-                {/* 5-SMS Tracker */}
-                <button
-                  onClick={() => setExpandedSms(isOpen ? null : d.client_uuid)}
-                  className="w-full text-left flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 text-xs font-semibold text-slate-600"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <MessageSquare className="w-3.5 h-3.5 text-blue-600" />
-                    5-SMS eslatma jadvali ({smsList.filter((s) => s.status === "SENT").length}/{smsList.length || 5} yuborilgan)
-                  </span>
-                  <span>{isOpen ? "▲" : "▼"}</span>
-                </button>
-
-                {isOpen && (
-                  <div className="space-y-1.5 px-1">
-                    {smsList.length === 0 ? (
-                      <div className="text-[11px] text-slate-500">
-                        Offline yaratilgan — sinxronlangach 5 ta SMS avtomatik faollashadi.
-                      </div>
-                    ) : (
-                      smsList.map((s, idx) => (
-                        <div key={idx} className="flex items-center justify-between text-[11px]">
-                          <span className="text-slate-700">{s.sms_type_display || s.sms_type}</span>
-                          <span
-                            className={`px-2 py-0.5 rounded-full font-semibold ${
-                              s.status === "SENT"
-                                ? "bg-emerald-50 text-emerald-700"
-                                : s.status === "CANCELLED"
-                                ? "bg-slate-100 text-slate-500"
-                                : "bg-amber-50 text-amber-700"
-                            }`}
-                          >
-                            {SMS_LABELS[s.status] ?? s.status}
-                          </span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {more}
-
-      {payingDebt && (
-        <Sheet title={payingDebt.customer_name} onClose={() => setPayingDebt(null)}>
-          <div className="text-sm">
-            Qolgan qarz: <b className="text-rose-600">{formatUZS(payingDebt.remaining_amount)}</b>
-          </div>
-          <Field label="To'lov summasi (bo'lib to'lash mumkin)">
-            <NumInput value={payAmount} onChange={(e) => setPayAmount(e.target.value)} className="!text-base font-bold" />
+      {isOpen && (
+        <div className="space-y-3">
+          <Field label="To'lov summasi">
+            <NumInput value={pay} onChange={(e) => setPay(e.target.value)} placeholder="0" className="!text-lg !font-bold" />
           </Field>
+          <div className="flex flex-wrap gap-2">
+            <Chip active={amount === debt.remaining_amount} onClick={() => setPay(String(debt.remaining_amount))}>
+              To&apos;liq yopish
+            </Chip>
+            <Chip active={amount === round2(debt.remaining_amount / 2)} onClick={() => setPay(String(round2(debt.remaining_amount / 2)))}>
+              Yarmi
+            </Chip>
+          </div>
           <div className="flex gap-2">
             <Chip active={method === "CASH"} onClick={() => setMethod("CASH")}>
               Naqd
@@ -239,12 +224,38 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
               Karta
             </Chip>
           </div>
-          {amount > payingDebt.remaining_amount && <div className="text-xs font-semibold text-rose-600">To&apos;lov qarzdan katta</div>}
-          <Btn disabled={busy || amount <= 0 || amount > payingDebt.remaining_amount} onClick={handlePay}>
-            To&apos;lovni tasdiqlash
+          {amount > debt.remaining_amount && <div className="text-xs font-semibold text-rose-600">To&apos;lov qarzdan katta</div>}
+          <Btn disabled={busy || amount <= 0 || amount > debt.remaining_amount} onClick={submit}>
+            To&apos;lovni qabul qilish
           </Btn>
-        </Sheet>
+        </div>
       )}
-    </div>
+
+      {(debt.payments ?? []).length > 0 && (
+        <section className="space-y-2">
+          <h4 className="text-sm font-bold">To&apos;lovlar</h4>
+          {debt.payments!.map((p) => (
+            <div key={p.id} className="flex justify-between text-xs">
+              <span className="text-slate-500">
+                {localDateTime(p.paid_at)} · {p.payment_method === "CARD" ? "Karta" : "Naqd"} · {p.received_by_name}
+              </span>
+              <b className="text-emerald-700">+{formatUZS(p.amount)}</b>
+            </div>
+          ))}
+        </section>
+      )}
+
+      <section className="space-y-2">
+        <h4 className="text-sm font-bold">SMS eslatmalar</h4>
+        {(debt.scheduled_sms ?? []).length === 0 && <p className="text-xs text-slate-500">Internetga ulangach avtomatik rejalashtiriladi.</p>}
+        {(debt.scheduled_sms ?? []).map((s) => (
+          <div key={s.id ?? s.sms_type} className="flex items-center gap-2 text-xs">
+            {s.status === "SENT" ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <Clock className="w-4 h-4 text-slate-400" />}
+            <span className="flex-1">{s.sms_type_display || s.sms_type}</span>
+            <span className={s.status === "FAILED" ? "text-rose-600 font-semibold" : "text-slate-500"}>{SMS_LABELS[s.status] ?? s.status}</span>
+          </div>
+        ))}
+      </section>
+    </Sheet>
   );
 }

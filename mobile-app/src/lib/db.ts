@@ -96,6 +96,8 @@ export interface LocalDebt {
   id?: number;
   customer_name: string;
   customer_phone: string;
+  customer_address?: string;
+  sale_uuid?: string | null;
   items_summary: string;
   total_amount: number;
   initial_payment: number;
@@ -207,6 +209,8 @@ class MebelPOSDatabase extends Dexie {
         }
         localStorage.removeItem("mebelpos_sync_version");
       });
+    // Nasiyaga manzil va chek bog'lanishi qo'shildi: bir marta to'liq qayta yuklanadi
+    this.version(3).upgrade(() => localStorage.removeItem("mebelpos_sync_version"));
   }
 }
 

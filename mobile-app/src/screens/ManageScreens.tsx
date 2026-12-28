@@ -3,7 +3,7 @@ import { db, type LocalCustomer, type LocalSupplier } from "../lib/db";
 import { api, type Page } from "../lib/api";
 import { can, type AuthUser, type Permission } from "../lib/sync";
 import { addDays, formatUZS, localDate, localDateTime, localTime, parseNum } from "../lib/util";
-import { Btn, cardCls, Chip, Empty, Field, inputCls, NumInput, ScreenHeader, SearchBox, Sheet, toast, toastError, useBusy, useLimited } from "../components/ui";
+import { Avatar, Btn, cardCls, Chip, confirmAsk, Empty, Field, inputCls, NumInput, ScreenHeader, SearchBox, Sheet, toast, toastError, useBusy, useLimited } from "../components/ui";
 import { Stat, type PageProps } from "./CashScreens";
 
 /* ---------------- Mijozlar ---------------- */
@@ -15,14 +15,14 @@ export function CustomersScreen({ user, onBack, onDataChanged, refreshTick }: Pa
   const filtered = rows.filter((c) => `${c.full_name} ${c.phone}`.toLowerCase().includes(query.trim().toLowerCase()));
   const { shown, more } = useLimited(filtered, query);
   return (
-    <div className="p-4 pb-28 space-y-3">
+    <div className="p-4 pt-1 pb-32 space-y-3">
       <ScreenHeader title="Mijozlar" onBack={onBack}><Btn small onClick={() => setEditing("new")}>+ Yangi</Btn></ScreenHeader>
       <SearchBox value={query} onChange={setQuery} placeholder="Ism yoki telefon..." />
       {filtered.length === 0 && <Empty>Mijoz topilmadi</Empty>}
       <div className="grid gap-2 lg:grid-cols-2">
         {shown.map((c) => (
           <button key={c.client_uuid} type="button" onClick={() => setEditing(c)} className={`${cardCls} !py-3 text-left flex justify-between gap-3 text-sm`}>
-            <span><b>{c.full_name}</b><span className="block text-xs text-slate-500">{c.phone}{c.price_type === "WHOLESALE" && " · ulgurji"}</span></span>
+            <span className="flex items-center gap-3 min-w-0"><Avatar name={c.full_name} /><span className="min-w-0"><b>{c.full_name}</b><span className="block text-xs text-slate-500">{c.phone}{c.price_type === "WHOLESALE" && " · ulgurji"}</span>{c.address && <span className="block text-xs text-slate-400 truncate">{c.address}</span>}</span></span>
             {c.active_debt > 0 && <b className="text-rose-600 shrink-0">{formatUZS(c.active_debt)}</b>}
           </button>
         ))}
@@ -81,7 +81,7 @@ export function SuppliersScreen({ user, onBack, onDataChanged, refreshTick }: Pa
   useEffect(() => { db.suppliers.orderBy("name").toArray().then(setRows); }, [refreshTick]);
   const total = rows.reduce((s, r) => s + r.balance, 0);
   return (
-    <div className="p-4 pb-28 space-y-3">
+    <div className="p-4 pt-1 pb-32 space-y-3">
       <ScreenHeader title="Ta'minotchilar" onBack={onBack}><Btn small onClick={() => setSelected("new")}>+ Yangi</Btn></ScreenHeader>
       <Stat label="Ta'minotchilarga jami qarzimiz" value={formatUZS(total)} tone={total > 0 ? "text-rose-600" : ""} />
       {rows.length === 0 && <Empty>Ta&apos;minotchi yo&apos;q</Empty>}
@@ -192,7 +192,7 @@ export function StaffScreen({ onBack, refreshTick, user, onDataChanged }: PagePr
   const approve = (id: number) => run(async () => { await api(`/hr/attendance/${id}/approve/`, "POST", {}); await load(); });
 
   return (
-    <div className="p-4 pb-28 space-y-3 lg:max-w-4xl">
+    <div className="p-4 pt-1 pb-32 space-y-3 lg:max-w-4xl">
       <ScreenHeader title="Xodimlar" onBack={onBack}>{tab === "staff" && <Btn small onClick={() => setEditing("new")}>+ Yangi</Btn>}</ScreenHeader>
       <div className="flex gap-2">
         <Chip active={tab === "staff"} onClick={() => setTab("staff")}>Ro&apos;yxat</Chip>
@@ -200,8 +200,9 @@ export function StaffScreen({ onBack, refreshTick, user, onDataChanged }: PagePr
         <Chip active={tab === "payroll"} onClick={() => setTab("payroll")}>Oylik</Chip>
       </div>
       {tab === "staff" && (staff.length === 0 ? <Empty>Hali xodim qo&apos;shilmagan</Empty> : staff.map((s) => (
-        <button key={s.id} type="button" onClick={() => setEditing(s)} className={`${cardCls} w-full text-left !py-3 flex justify-between text-sm ${s.is_active ? "" : "opacity-50"}`}>
-          <span><b>{s.full_name}</b><span className="block text-xs text-slate-500">{s.phone} · {profiles.find((p) => p.user === s.id)?.position ?? "Lavozim yo'q"}</span></span>
+        <button key={s.id} type="button" onClick={() => setEditing(s)} className={`${cardCls} w-full text-left !py-3 flex items-center gap-3 text-sm ${s.is_active ? "" : "opacity-50"}`}>
+          <Avatar name={s.full_name} />
+          <span className="flex-1 min-w-0"><b>{s.full_name}</b><span className="block text-xs text-slate-500">{s.phone} · {profiles.find((p) => p.user === s.id)?.position ?? "Lavozim yo'q"}</span></span>
           <span className="text-xs text-slate-500">{s.is_active ? "Faol" : "Bloklangan"}</span>
         </button>
       )))}
@@ -219,11 +220,18 @@ export function StaffScreen({ onBack, refreshTick, user, onDataChanged }: PagePr
           <input aria-label="Oy" type="month" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} className={inputCls} />
           {payroll.map((p) => (
             <div key={p.employee_id} className={`${cardCls} space-y-2 text-sm`}>
-              <div className="flex justify-between"><b>{p.full_name}</b><b className="text-indigo-700">{formatUZS(p.remaining_salary)}</b></div>
-              <div className="text-xs text-slate-500">
-                {p.days_present} kun ({p.late_days} kun kechikkan), {p.worked_hours} soat · hisoblandi {formatUZS(p.earned)} · bonus {formatUZS(p.bonuses)} · jarima {formatUZS(p.fines)} · avans {formatUZS(p.advances)} · to&apos;langan {formatUZS(p.paid)}
+              <div className="flex items-center gap-3">
+                <Avatar name={p.full_name} />
+                <div className="flex-1 min-w-0"><b>{p.full_name}</b><div className="text-xs text-slate-500">{p.days_present} kun ishlagan, {p.late_days} kun kechikkan</div></div>
+                <div className="text-right"><div className="text-xs text-slate-500">Berilishi kerak</div><b className="text-brand-700">{formatUZS(p.remaining_salary)}</b></div>
               </div>
-              <Btn small tone="gray" onClick={() => setPaying(p)}>Avans, bonus, jarima, oylik</Btn>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1.5 rounded-xl bg-slate-50 p-3 text-xs">
+                {([["Hisoblandi", p.earned], ["Bonus", p.bonuses], ["Jarima", p.fines], ["Avans berildi", p.advances], ["Oylik berildi", p.paid]] as const).map(([l, v]) => (
+                  <div key={l}><span className="text-slate-500">{l}</span><div className="font-semibold">{formatUZS(v)}</div></div>
+                ))}
+                <div><span className="text-slate-500">Ish vaqti</span><div className="font-semibold">{p.worked_hours} soat</div></div>
+              </div>
+              <Btn small onClick={() => setPaying(p)}>Pul berish, bonus, jarima</Btn>
             </div>
           ))}
         </>
@@ -237,7 +245,7 @@ export function StaffScreen({ onBack, refreshTick, user, onDataChanged }: PagePr
         />
       )}
       {paying && <PayrollSheet row={paying} month={month} onClose={() => setPaying(null)} onDone={() => { setPaying(null); void load(); onDataChanged(); }} />}
-      <p className="text-[11px] text-slate-400">{user.shop_name}: oylik va avans kassadan naqd chiqim sifatida yoziladi.</p>
+      <p className="text-xs text-slate-400">{user.shop_name}: oylik va avans kassadan naqd chiqim sifatida yoziladi.</p>
     </div>
   );
 }
@@ -263,8 +271,8 @@ function StaffSheet({ staff, profile, onClose, onDone }: { staff: Staff | null; 
     toast("Xodim saqlandi");
     onDone();
   });
-  const toggle = () => {
-    if (staff!.is_active && !window.confirm(`${staff!.full_name} tizimga kira olmaydi. Bloklansinmi?`)) return;
+  const toggle = async () => {
+    if (staff!.is_active && !(await confirmAsk("Xodim bloklansinmi?", `${staff!.full_name} tizimga kira olmaydi.`))) return;
     run(async () => { await api(`/auth/staff/${staff!.id}/`, "PATCH", { is_active: !staff!.is_active }); onDone(); });
   };
 
@@ -327,6 +335,7 @@ interface Report {
   sales_count: number; gross_sales: number; discounts: number; returns_total: number; net_sales: number; cogs_total: number; gross_profit: number;
   expenses_total: number; salaries_total: number; stock_losses: number; net_profit: number; nasiya_issued: number; nasiya_collected: number;
   stock_in_total: number; supplier_debt: number; stock_value: { cost: number; sell: number };
+  cash_flow: Array<{ direction: "IN" | "OUT"; source: string; label: string; cash: number; card: number; total: number }>;
   daily: Array<{ date: string; total: number; count: number }>;
   sellers: Array<{ name: string; total: number; count: number; discount: number }>;
   top_products: Array<{ name: string; unit: string; qty: number; revenue: number; profit: number }>;
@@ -345,8 +354,23 @@ export function ReportsScreen({ onBack, refreshTick }: PageProps) {
   const line = (label: string, value: number, strong = false) => (
     <div className={`flex justify-between text-sm ${strong ? "font-bold pt-2 border-t border-slate-100" : "text-slate-600"}`}><span>{label}</span><span className={strong && value < 0 ? "text-rose-600" : ""}>{formatUZS(value)}</span></div>
   );
+  const flow = (direction: "IN" | "OUT", title: string, tone: string) => {
+    const rows = data?.cash_flow.filter((r) => r.direction === direction) ?? [];
+    return (
+      <div className="space-y-2">
+        <div className="flex justify-between text-sm font-bold"><span>{title}</span><span className={tone}>{formatUZS(rows.reduce((a, r) => a + r.total, 0))}</span></div>
+        {rows.length === 0 && <div className="text-xs text-slate-400">Yo&apos;q</div>}
+        {rows.map((r) => (
+          <div key={r.source} className="flex justify-between gap-3 text-xs">
+            <span>{r.label}<span className="block text-slate-400">naqd {formatUZS(r.cash)}, karta {formatUZS(r.card)}</span></span>
+            <b className="shrink-0">{formatUZS(r.total)}</b>
+          </div>
+        ))}
+      </div>
+    );
+  };
   return (
-    <div className="p-4 pb-28 space-y-3">
+    <div className="p-4 pt-1 pb-32 space-y-3">
       <ScreenHeader title="Hisobotlar" onBack={onBack} />
       <div className="flex flex-wrap gap-2">
         {presets.map(([label, r]) => <Chip key={label} active={range[0] === r[0] && range[1] === r[1]} onClick={() => setRange(r)}>{label}</Chip>)}
@@ -364,6 +388,10 @@ export function ReportsScreen({ onBack, refreshTick }: PageProps) {
             <Stat label="Kirim qilindi" value={formatUZS(data.stock_in_total)} />
             <Stat label="Ta'minotchilarga qarz" value={formatUZS(data.supplier_debt)} />
             <Stat label="Qaytarilgan tovar" value={formatUZS(data.returns_total)} />
+          </div>
+          <div className={`${cardCls} grid gap-6 lg:grid-cols-2`}>
+            {flow("IN", "Pul kirimi", "text-emerald-700")}
+            {flow("OUT", "Pul chiqimi", "text-rose-600")}
           </div>
           <div className="grid gap-3 lg:grid-cols-2 items-start">
             <div className={`${cardCls} space-y-1.5`}>
@@ -426,7 +454,7 @@ export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
     onDataChanged();
   });
   return (
-    <div className="p-4 pb-28 space-y-3 lg:max-w-3xl">
+    <div className="p-4 pt-1 pb-32 space-y-3 lg:max-w-3xl">
       <ScreenHeader title="Do'kon sozlamalari" onBack={onBack} />
       <div className={`${cardCls} text-sm`}>Tarif: <b>{form.plan_name ?? "Tarifsiz"}</b> · obuna {form.subscription_expires_at ?? "cheklanmagan"} · SMS qoldig&apos;i {form.sms_balance}</div>
       <div className={`${cardCls} space-y-3`}>

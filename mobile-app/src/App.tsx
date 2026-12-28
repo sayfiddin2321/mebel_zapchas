@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { Grid, Home, Package, RefreshCw, ShoppingCart, TriangleAlert, Wallet, Wifi, WifiOff } from "lucide-react";
+import {
+  Banknote, BarChart3, ClipboardList, Contact, Grid, History, Home, Monitor, Package, RefreshCw, Settings, ShoppingCart, Smartphone,
+  TriangleAlert, Truck, Users, Wallet,
+} from "lucide-react";
+import { Capacitor } from "@capacitor/core";
 import { db } from "./lib/db";
 import { api, APP_VERSION_CODE, SESSION_EXPIRED_EVENT } from "./lib/api";
 import { can, getSavedUser, getShopMeta, isSessionActive, logoutMobile, syncWithServer, type AuthUser } from "./lib/sync";
 import { useLenisSmoothScroll } from "./lib/motion";
-import { toast, Toaster, toastError } from "./components/ui";
+import { goBack, useBack } from "./lib/back";
+import { ask, AskHost, Btn, toast, Toaster, toastError } from "./components/ui";
 import LoginScreen from "./screens/LoginScreen";
 import DashboardScreen from "./screens/DashboardScreen";
 import PosScreen from "./screens/PosScreen";
@@ -18,6 +23,8 @@ import { CustomersScreen, ReportsScreen, SettingsScreen, StaffScreen, SuppliersS
 type TabId = "dashboard" | "pos" | "inventory" | "nasiya" | "more";
 export type Page = "sales" | "shift" | "cash" | "customers" | "suppliers" | "reports" | "staff" | "settings" | "queue";
 
+/** Telefon ko'rinishi oynasi ichidamizmi */
+const IN_PREVIEW = window.self !== window.top;
 const SYNC_INTERVAL_MS = 60_000;
 
 interface Release {
@@ -29,6 +36,12 @@ interface Release {
 }
 
 export default function App() {
+  const [preview, setPreview] = useState(false);
+  // Ko'rsatish paytida asosiy oyna o'chadi: ikki nusxa bir vaqtda sinxronlamasin
+  return preview ? <PhonePreview onClose={() => setPreview(false)} /> : <Shell setPreview={setPreview} />;
+}
+
+function Shell({ setPreview }: { setPreview: (on: boolean) => void }) {
   useLenisSmoothScroll();
 
   const [user, setUser] = useState<AuthUser | null>(() => (isSessionActive() ? getSavedUser() : null));
@@ -40,6 +53,33 @@ export default function App() {
   const [counts, setCounts] = useState({ pending: 0, failed: 0 });
   const [refreshTick, setRefreshTick] = useState(0);
   const [release, setRelease] = useState<Release | null>(null);
+
+  useBack(page ? () => setPage(null) : !page && tab !== "dashboard" ? () => setTab("dashboard") : null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      // Escape faqat oynani yopadi, sahifadan chiqarib yubormaydi
+      if (e.key === "Escape" && document.querySelector('[role="dialog"]')) goBack();
+    };
+    window.addEventListener("keydown", onKey);
+    let removeNative: (() => void) | undefined;
+    if (Capacitor.isNativePlatform()) {
+      void import("@capacitor/app").then(async ({ App: Native }) => {
+        const handle = await Native.addListener("backButton", () => {
+          if (!goBack()) void Native.minimizeApp();
+        });
+        removeNative = () => void handle.remove();
+      });
+      void import("@capacitor/status-bar").then(({ StatusBar, Style }) => {
+        void StatusBar.setStyle({ style: Style.Light });
+        void StatusBar.setBackgroundColor({ color: "#F3F6F6" });
+      });
+    }
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      removeNative?.();
+    };
+  }, []);
 
   const refreshCounts = useCallback(async () => {
     const [pending, failed] = await Promise.all([
@@ -118,11 +158,14 @@ export default function App() {
   }, [refreshCounts, triggerSync]);
 
   async function handleLogout() {
-    if (!window.confirm("Tizimdan chiqasizmi?")) return;
+    if ((await ask({ title: "Tizimdan chiqasizmi?", ok: "Chiqish", danger: true })) === null) return;
     await triggerSync();
     const left = await db.sync_queue.count();
     // Yuborilmagan savdolar jimgina o'chib ketmasligi kerak
-    if (left > 0 && !window.confirm(`DIQQAT! ${left} ta amal (savdo, to'lov...) hali serverga yuborilmagan. Chiqsangiz ular BUTUNLAY O'CHADI. Baribir chiqasizmi?`)) return;
+    if (left > 0) {
+      const text = `${left} ta amal (savdo, to'lov...) hali serverga yuborilmagan. Chiqsangiz ular butunlay o'chadi.`;
+      if ((await ask({ title: "Diqqat!", text, ok: "O'chirib chiqish", danger: true })) === null) return;
+    }
     await logoutMobile();
     setPage(null);
     setTab("dashboard");
@@ -155,65 +198,122 @@ export default function App() {
     setPage(null);
     window.scrollTo({ top: 0 });
   };
-  const nav = [
-    { id: "dashboard" as const, label: "Asosiy", icon: Home, show: true },
-    { id: "pos" as const, label: "Savdo", icon: ShoppingCart, show: can(user, "can_sell") },
-    { id: "inventory" as const, label: "Ombor", icon: Package, show: true },
-    { id: "nasiya" as const, label: "Nasiya", icon: Wallet, show: can(user, "can_manage_nasiya") },
-    { id: "more" as const, label: "Ko'proq", icon: Grid, show: true },
-  ].filter((n) => n.show);
-  const activeTab = nav.some((n) => n.id === tab) ? tab : "dashboard";
+  const nav: Array<{ id: TabId; label: string; icon: typeof Home; show: boolean }> = [
+    { id: "dashboard", label: "Asosiy", icon: Home, show: true },
+    { id: "inventory", label: "Ombor", icon: Package, show: true },
+    { id: "pos", label: "Savdo", icon: ShoppingCart, show: can(user, "can_sell") },
+    { id: "nasiya", label: "Nasiya", icon: Wallet, show: can(user, "can_manage_nasiya") },
+    { id: "more", label: "Menyu", icon: Grid, show: true },
+  ];
+  const tabs = nav.filter((n) => n.show);
+  const activeTab = tabs.some((n) => n.id === tab) ? tab : "dashboard";
+  const isOwner = user.role === "SHOP_OWNER";
+  const pages: Array<{ id: Page; label: string; icon: typeof Home; show: boolean }> = [
+    { id: "sales", label: "Savdolar tarixi", icon: History, show: true },
+    { id: "cash", label: "Kirim-chiqim, kassa", icon: Banknote, show: can(user, "can_manage_expenses") },
+    { id: "shift", label: "Kassa smenasi", icon: ClipboardList, show: can(user, "can_sell") },
+    { id: "customers", label: "Mijozlar", icon: Contact, show: can(user, "can_sell") },
+    { id: "suppliers", label: "Ta'minotchilar", icon: Truck, show: can(user, "can_stock_in") },
+    { id: "staff", label: "Xodimlar va oylik", icon: Users, show: isOwner },
+    { id: "reports", label: "Hisobotlar", icon: BarChart3, show: can(user, "can_view_reports") },
+    { id: "settings", label: "Sozlamalar", icon: Settings, show: isOwner },
+  ];
   const pageProps = { user, onBack: () => setPage(null), onDataChanged: handleDataChanged, refreshTick };
   const meta = getShopMeta();
+  const status = !isOnline
+    ? { text: counts.pending ? `Internet yo'q, ${counts.pending} ta amal saqlangan` : "Internet yo'q, ishlayvering", dot: "bg-amber-500" }
+    : counts.pending
+      ? { text: `Yuborilmoqda: ${counts.pending}`, dot: "bg-sky-500" }
+      : { text: "Hammasi saqlangan", dot: "bg-emerald-500" };
+
+  const sideItem = (active: boolean) =>
+    `w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition ${
+      active ? "bg-white/15 text-white" : "text-brand-100/75 hover:bg-white/10 hover:text-white"
+    }`;
 
   return (
-    <div className="app-frame app-shell lg:pl-56">
+    <div className="min-h-dvh lg:pl-64">
       <Toaster />
-      <header className="sticky top-0 z-20 glass-bar border-b border-slate-200/80 px-4 py-3 flex items-center justify-between">
-        <div>
-          <div className="text-base font-bold text-slate-900 leading-tight">{user.shop_name || "MebelPOS"}</div>
-          <div className="flex items-center gap-1.5 text-[11px] mt-0.5">
-            {isOnline ? <Wifi className="w-3 h-3 text-emerald-600" /> : <WifiOff className="w-3 h-3 text-amber-600" />}
-            <span className={isOnline ? "text-slate-500" : "text-amber-700 font-semibold"}>
-              {!isOnline ? `Offline rejim (saqlangan: ${counts.pending})` : counts.pending > 0 ? `Yuborilmoqda: ${counts.pending}` : "Online · Sinxronlangan"}
-            </span>
+
+      {/* Kompyuter: chap menyu */}
+      <aside className="hidden lg:flex fixed inset-y-0 left-0 w-64 z-30 bg-brand-900 text-white flex-col p-4">
+        <div className="flex items-center gap-3 px-2 pb-5">
+          <img src="/icons/icon-192.png" alt="" className="w-10 h-10 rounded-xl" />
+          <div className="min-w-0">
+            <div className="font-bold truncate">{user.shop_name}</div>
+            <div className="text-xs text-brand-200 truncate">{user.full_name}</div>
           </div>
         </div>
-        <button type="button" aria-label="Sinxronlash" onClick={() => triggerSync({ manual: true })} disabled={syncing} className="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-95 transition">
-          <RefreshCw className={`w-4 h-4 text-slate-700 ${syncing ? "animate-spin" : ""}`} />
+        <nav className="flex-1 overflow-y-auto no-scrollbar space-y-0.5" data-lenis-prevent>
+          {tabs.map(({ id, label, icon: Icon }) => (
+            <button key={id} type="button" onClick={() => goTab(id)} className={sideItem(!page && activeTab === id)}>
+              <Icon className="w-5 h-5" /> {label}
+            </button>
+          ))}
+          <div className="h-px bg-white/10 my-3" />
+          {pages.filter((p) => p.show).map(({ id, label, icon: Icon }) => (
+            <button key={id} type="button" onClick={() => open(id)} className={sideItem(page === id)}>
+              <Icon className="w-5 h-5" /> {label}
+            </button>
+          ))}
+        </nav>
+        {!IN_PREVIEW && (
+          <button type="button" onClick={() => setPreview(true)} className={sideItem(false)}>
+            <Smartphone className="w-5 h-5" /> Telefonda ko&apos;rinishi
+          </button>
+        )}
+      </aside>
+
+      <header className="sticky top-0 z-20 bg-[#f3f6f6]/90 backdrop-blur-lg px-4 lg:px-6 pt-[max(12px,env(safe-area-inset-top))] pb-3 flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-lg font-bold leading-tight tracking-tight truncate">{user.shop_name || "MebelPOS"}</div>
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 mt-0.5">
+            <span className={`w-2 h-2 rounded-full ${status.dot}`} /> {status.text}
+          </div>
+        </div>
+        <button
+          type="button"
+          aria-label="Sinxronlash"
+          onClick={() => triggerSync({ manual: true })}
+          disabled={syncing}
+          className="p-3 rounded-2xl bg-white shadow-sm active:scale-95 transition"
+        >
+          <RefreshCw className={`w-5 h-5 text-brand-700 ${syncing ? "animate-spin" : ""}`} />
         </button>
       </header>
 
-      {counts.failed > 0 && page !== "queue" && (
-        <button type="button" onClick={() => open("queue")} className="w-full px-4 py-2.5 bg-rose-600 text-white text-xs font-semibold flex items-center gap-2">
-          <TriangleAlert className="w-4 h-4" /> Server {counts.failed} ta amalni qabul qilmadi. Ko&apos;rish →
-        </button>
-      )}
-      {meta?.subscription_expired && (
-        <div className="px-4 py-2.5 bg-amber-500 text-white text-xs font-semibold">
-          Obuna muddati tugagan. Ma&apos;lumotlarni ko&apos;rish mumkin, yangi amallar obuna uzaytirilgach yuboriladi.
-        </div>
-      )}
-      {release && (
-        <div className="px-4 py-2.5 bg-blue-600 text-white text-xs font-semibold flex items-center justify-between gap-3">
-          <span>
-            Yangi versiya v{release.version_name}
-            {release.force_update && " (majburiy)"}
-          </span>
-          <span className="flex gap-3">
-            <a href={release.resolved_download_url} target="_blank" rel="noreferrer" className="underline">
-              Yuklab olish
-            </a>
-            {!release.force_update && (
-              <button type="button" onClick={() => setRelease(null)}>
-                Keyinroq
-              </button>
-            )}
-          </span>
-        </div>
-      )}
+      <div className="px-4 lg:px-6 space-y-2">
+        {counts.failed > 0 && page !== "queue" && (
+          <button type="button" onClick={() => open("queue")} className="w-full p-3.5 rounded-2xl bg-rose-600 text-white text-xs font-semibold flex items-center gap-2 text-left">
+            <TriangleAlert className="w-5 h-5 shrink-0" /> Server {counts.failed} ta amalni qabul qilmadi. Ko&apos;rish uchun bosing
+          </button>
+        )}
+        {meta?.subscription_expired && (
+          <div className="p-3.5 rounded-2xl bg-amber-100 text-amber-900 text-xs font-semibold">
+            Obuna muddati tugagan. Ma&apos;lumotlarni ko&apos;rish mumkin, yangi amallar obuna uzaytirilgach yuboriladi.
+          </div>
+        )}
+        {release && (
+          <div className="p-3.5 rounded-2xl bg-brand-100 text-brand-900 text-xs font-semibold flex items-center justify-between gap-3">
+            <span>
+              Yangi versiya v{release.version_name}
+              {release.force_update && " (majburiy)"}
+            </span>
+            <span className="flex gap-3 shrink-0">
+              <a href={release.resolved_download_url} target="_blank" rel="noreferrer" className="underline">
+                Yuklab olish
+              </a>
+              {!release.force_update && (
+                <button type="button" onClick={() => setRelease(null)}>
+                  Keyinroq
+                </button>
+              )}
+            </span>
+          </div>
+        )}
+      </div>
 
-      <main>
+      <main className="lg:px-2 max-w-[1500px]">
         {page === "sales" && <SalesScreen {...pageProps} />}
         {page === "shift" && <ShiftScreen {...pageProps} />}
         {page === "cash" && <CashScreen {...pageProps} />}
@@ -223,7 +323,7 @@ export default function App() {
         {page === "staff" && <StaffScreen {...pageProps} />}
         {page === "settings" && <SettingsScreen {...pageProps} />}
         {page === "queue" && <QueueScreen {...pageProps} />}
-        {!page && activeTab === "dashboard" && <DashboardScreen user={user} onOpenSales={() => open("sales")} onTabChange={goTab} refreshTick={refreshTick} />}
+        {!page && activeTab === "dashboard" && <DashboardScreen user={user} onOpen={open} onTabChange={goTab} refreshTick={refreshTick} />}
         {!page && activeTab === "pos" && <PosScreen user={user} onDataChanged={handleDataChanged} refreshTick={refreshTick} />}
         {!page && activeTab === "inventory" && <InventoryScreen user={user} onDataChanged={handleDataChanged} refreshTick={refreshTick} />}
         {!page && activeTab === "nasiya" && <NasiyaScreen onDataChanged={handleDataChanged} refreshTick={refreshTick} />}
@@ -241,23 +341,39 @@ export default function App() {
         )}
       </main>
 
-      {/* Telefonda pastki panel, kompyuterda chap menyu */}
-      <nav className="fixed z-30 glass-bar border-slate-200/80 flex bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[480px] border-t px-2 py-2 lg:left-0 lg:top-0 lg:translate-x-0 lg:w-56 lg:max-w-none lg:flex-col lg:border-t-0 lg:border-r lg:p-4 lg:gap-1">
-        <div className="hidden lg:block text-xl font-bold px-3 pb-5 pt-1">MebelPOS</div>
-        {nav.map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => goTab(id)}
-            className={`flex-1 lg:flex-none flex flex-col lg:flex-row items-center gap-1 lg:gap-3 py-1 lg:py-3 lg:px-3 rounded-xl transition ${
-              activeTab === id ? "text-blue-600 lg:bg-blue-50" : "text-slate-400 lg:text-slate-600 lg:hover:bg-slate-100"
-            }`}
-          >
-            <Icon className="w-5 h-5" />
-            <span className={`text-[10px] lg:text-sm ${activeTab === id ? "font-bold" : "font-medium"}`}>{label}</span>
-          </button>
-        ))}
+      {/* Telefon: pastki menyu, savdo tugmasi ajratilgan */}
+      <nav className="lg:hidden fixed z-30 bottom-0 inset-x-0 bg-white border-t border-slate-200/70 flex items-end px-1 pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))]">
+        {tabs.map(({ id, label, icon: Icon }) => {
+          const active = !page && activeTab === id;
+          return (
+            <button key={id} type="button" onClick={() => goTab(id)} className={`flex-1 flex flex-col items-center gap-1 ${active ? "text-brand-700" : "text-slate-400"}`}>
+              {id === "pos" ? (
+                <span className="w-14 h-14 -mt-7 rounded-full bg-brand-600 text-white flex items-center justify-center shadow-lift ring-4 ring-[#f3f6f6] active:scale-95 transition">
+                  <Icon className="w-6 h-6" />
+                </span>
+              ) : (
+                <span className={`px-4 py-1 rounded-full transition ${active ? "bg-brand-100" : ""}`}>
+                  <Icon className="w-[22px] h-[22px]" />
+                </span>
+              )}
+              <span className="text-[12px] leading-none font-semibold">{label}</span>
+            </button>
+          );
+        })}
       </nav>
+      <AskHost />
+    </div>
+  );
+}
+
+/** Haqiqiy telefon o'lchamidagi alohida oyna: kompyuter uslublari ichiga aralashmaydi. */
+function PhonePreview({ onClose }: { onClose: () => void }) {
+  return (
+    <div className="min-h-dvh bg-brand-900 flex flex-col items-center justify-center gap-4 p-4">
+      <Btn small tone="gray" onClick={onClose}>
+        <Monitor className="w-4 h-4" /> Kompyuter ko&apos;rinishiga qaytish
+      </Btn>
+      <iframe title="Telefon ko'rinishi" src="/" className="w-[390px] h-[min(844px,86dvh)] rounded-[36px] border-[8px] border-brand-950 bg-white shadow-lift" />
     </div>
   );
 }

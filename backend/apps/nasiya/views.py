@@ -64,6 +64,8 @@ class DebtSMSSerializer(serializers.ModelSerializer):
 class DebtSerializer(serializers.ModelSerializer):
     customer_name = serializers.CharField(source="customer.full_name", read_only=True)
     customer_phone = serializers.CharField(source="customer.phone", read_only=True)
+    sale_uuid = serializers.UUIDField(source="sale.client_uuid", read_only=True, default=None)
+    customer_address = serializers.CharField(source="customer.address", read_only=True)
     payments = DebtPaymentSerializer(many=True, read_only=True)
     scheduled_sms = DebtSMSSerializer(many=True, read_only=True)
     customer_full_name = serializers.CharField(write_only=True, required=False, allow_blank=True)
@@ -77,9 +79,11 @@ class DebtSerializer(serializers.ModelSerializer):
             "customer",
             "customer_name",
             "customer_phone",
+            "customer_address",
             "customer_full_name",
             "customer_phone_input",
             "sale",
+            "sale_uuid",
             "items_summary",
             "total_amount",
             "initial_payment",

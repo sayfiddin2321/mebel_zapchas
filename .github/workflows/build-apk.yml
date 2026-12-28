@@ -53,6 +53,7 @@ jobs:
       - name: Android loyihasini tayyorlash
         run: |
           npx cap add android
+          npx capacitor-assets generate --android
           npx cap sync android
           sed -i "s/versionCode .*/versionCode $VERSION_CODE/; s/versionName .*/versionName \"$VERSION_NAME\"/" android/app/build.gradle
           manifest=android/app/src/main/AndroidManifest.xml

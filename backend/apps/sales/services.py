@@ -42,12 +42,16 @@ def record_cash(*, shop, user, direction, source, method, amount, reference_id="
     )
 
 
-def get_or_create_customer(shop, phone, name="") -> Customer | None:
+def get_or_create_customer(shop, phone, name="", address="") -> Customer | None:
     phone = normalize_phone(phone)
     if not phone:
         return None
     customer = Customer.objects.filter(shop=shop, phone=phone, is_deleted=False).first()
-    return customer or Customer.objects.create(shop=shop, phone=phone, full_name=(name or "").strip() or phone)
+    if customer:
+        return customer
+    return Customer.objects.create(
+        shop=shop, phone=phone, full_name=(name or "").strip() or phone, address=(address or "").strip()[:255]
+    )
 
 
 def _list_prices(product, unit, wholesale: bool) -> list[Decimal]:
@@ -110,6 +114,7 @@ def create_sale(
     customer=None,
     customer_name="",
     customer_phone="",
+    customer_address="",
     due_date=None,
     note="",
     sold_at=None,
@@ -128,7 +133,11 @@ def create_sale(
         raise BusinessError("To'lov turi noto'g'ri.")
     if customer and customer.shop_id != shop.id:
         raise BusinessError("Mijoz topilmadi.")
-    customer = customer or get_or_create_customer(shop, customer_phone, customer_name)
+    customer = customer or get_or_create_customer(shop, customer_phone, customer_name, customer_address)
+    address = (customer_address or "").strip()[:255]
+    if customer and address and not customer.address:
+        customer.address = address
+        customer.save(update_fields=["address"])
     can_discount = user_can(user, "can_give_discount")
     sold_at = parse_client_datetime(sold_at)
 

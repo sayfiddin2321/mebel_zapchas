@@ -8,7 +8,7 @@ import { api, apiRaw, APP_VERSION_CODE, APP_VERSION_NAME } from "../lib/api";
 import { can, type AuthUser } from "../lib/sync";
 import { saveBlob } from "../lib/files";
 import { localDate, localTime } from "../lib/util";
-import { Btn, cardCls, Field, inputCls, Sheet, toast, useBusy } from "../components/ui";
+import { Avatar, Btn, cardCls, Field, inputCls, Sheet, toast, useBusy } from "../components/ui";
 import type { Page } from "../App";
 
 interface Props {
@@ -77,13 +77,23 @@ export default function MoreScreen({ user, pendingCount, failedCount, onOpen, on
       <ChevronRight className="w-4 h-4 text-slate-300" />
     </button>
   );
-  const group = "bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden";
-  const icon = "w-4 h-4 text-blue-600";
+  const tile = (Icon: typeof Users, tone: string, label: string, page: Page, show = true) =>
+    show && (
+      <button type="button" onClick={() => onOpen(page)} className="bg-white rounded-2xl shadow-sm p-4 text-left space-y-3 active:scale-[0.98] transition">
+        <span className={`w-11 h-11 rounded-2xl flex items-center justify-center ${tone}`}>
+          <Icon className="w-5 h-5" />
+        </span>
+        <span className="block text-sm font-semibold leading-snug">{label}</span>
+      </button>
+    );
+  const group = "bg-white rounded-2xl shadow-sm divide-y divide-slate-100 overflow-hidden";
+  const icon = "w-5 h-5 text-brand-600";
 
   return (
-    <div className="p-4 pb-28 space-y-4 lg:max-w-3xl">
-      <div className={`${cardCls} flex items-center justify-between`}>
-        <div>
+    <div className="p-4 pt-1 pb-32 space-y-4 lg:max-w-3xl">
+      <div className={`${cardCls} flex items-center gap-3`}>
+        <Avatar name={user.full_name} className="w-12 h-12" />
+        <div className="flex-1 min-w-0">
           <div className="text-base font-bold text-slate-900">{user.full_name}</div>
           <div className="text-xs text-slate-500">
             {user.phone} · {isOwner ? "Do'kon egasi" : "Xodim"}
@@ -117,15 +127,15 @@ export default function MoreScreen({ user, pendingCount, failedCount, onOpen, on
         </div>
       )}
 
-      <div className={group}>
-        {item(<History className={icon} />, "Savdolar tarixi va qaytarish", () => onOpen("sales"))}
-        {can(user, "can_sell") && item(<ClipboardList className={icon} />, "Kassa smenasi", () => onOpen("shift"))}
-        {can(user, "can_manage_expenses") && item(<Banknote className={icon} />, "Xarajat va kassa", () => onOpen("cash"))}
-        {can(user, "can_sell") && item(<Contact className={icon} />, "Mijozlar", () => onOpen("customers"))}
-        {can(user, "can_stock_in") && item(<Truck className={icon} />, "Ta'minotchilar va qarzlar", () => onOpen("suppliers"))}
-        {can(user, "can_view_reports") && item(<BarChart3 className={icon} />, "Hisobotlar", () => onOpen("reports"))}
-        {isOwner && item(<Users className={icon} />, "Xodimlar, davomat, oylik", () => onOpen("staff"))}
-        {isOwner && item(<Settings className={icon} />, "Do'kon sozlamalari", () => onOpen("settings"))}
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+        {tile(History, "bg-teal-100 text-teal-800", "Savdolar va qaytarish", "sales")}
+        {tile(Banknote, "bg-rose-100 text-rose-800", "Kirim-chiqim, kassa", "cash", can(user, "can_manage_expenses"))}
+        {tile(Users, "bg-violet-100 text-violet-800", "Xodimlar va oylik", "staff", isOwner)}
+        {tile(BarChart3, "bg-sky-100 text-sky-800", "Hisobotlar", "reports", can(user, "can_view_reports"))}
+        {tile(Contact, "bg-amber-100 text-amber-800", "Mijozlar", "customers", can(user, "can_sell"))}
+        {tile(Truck, "bg-lime-100 text-lime-800", "Ta'minotchilar", "suppliers", can(user, "can_stock_in"))}
+        {tile(ClipboardList, "bg-orange-100 text-orange-800", "Kassa smenasi", "shift", can(user, "can_sell"))}
+        {tile(Settings, "bg-slate-200 text-slate-700", "Do'kon sozlamalari", "settings", isOwner)}
       </div>
 
       {can(user, "can_view_reports") && (

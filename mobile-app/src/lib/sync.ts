@@ -305,6 +305,8 @@ async function applyPull(pull: Row, reset: boolean): Promise<boolean> {
         id: d.id,
         customer_name: d.customer_name || "",
         customer_phone: d.customer_phone || "",
+        customer_address: d.customer_address || "",
+        sale_uuid: d.sale_uuid ?? null,
         items_summary: d.items_summary || "",
         total_amount: num(d.total_amount),
         initial_payment: num(d.initial_payment),

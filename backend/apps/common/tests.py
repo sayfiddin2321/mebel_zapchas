@@ -246,6 +246,18 @@ class ReturnTests(BaseCase):
 
 
 class DebtTests(BaseCase):
+    def test_half_paid_offline_sale_keeps_customer_address(self):
+        due = str(timezone.localdate() + timedelta(days=15))
+        payload = {
+            "payment_type": "MIXED", "payments": [{"method": "CASH", "amount": 1000}], "due_date": due,
+            "customer_name": "Usta Ali", "customer_phone": "901234567", "customer_address": "Chilonzor 9, 12-uy",
+            "items": [{"product_id": self.product.id, "quantity": 10, "unit_price": 200}],
+        }
+        self.assertEqual(self.push(self.e, "sale_create", payload)["status"], "APPLIED")
+        self.push(self.e, "sale_create", {**payload, "customer_name": "Boshqa", "customer_address": "Boshqa manzil"})
+        debt = self.e.get("/api/v1/sync/pull/").data["debts"][0]
+        self.assertEqual((debt["customer_address"], D(debt["remaining_amount"]), debt["due_date"]), ("Chilonzor 9, 12-uy", 1000, due))
+
     def test_overpayment_rejected(self):
         self.nasiya()
         debt = Debt.objects.get()
@@ -310,6 +322,14 @@ class StockAndSupplierTests(BaseCase):
         self.assertEqual(self.o.post(url, {"quantity": "5"}, format="json").status_code, 201)
         report = self.o.get("/api/v1/reports/period/").data
         self.assertEqual((report["stock_losses"], report["net_profit"]), (1500.0, -1500.0))
+
+    def test_cash_flow_report_matches_cashbox(self):
+        self.nasiya(paid="500")
+        self.push(self.o, "expense_create", {"category": "RENT", "amount": 120, "payment_method": "CARD"})
+        self.o.post("/api/v1/hr/payroll-transactions/", {"employee": self.emp.id, "tx_type": "ADVANCE", "amount": 80, "year": timezone.localdate().year, "month": timezone.localdate().month}, format="json")
+        flow = {r["source"]: r for r in self.o.get("/api/v1/reports/period/").data["cash_flow"]}
+        self.assertEqual({k: (r["direction"], r["total"]) for k, r in flow.items()}, {"SALE": ("IN", 500.0), "EXPENSE": ("OUT", 120.0), "SALARY": ("OUT", 80.0)})
+        self.assertEqual((flow["EXPENSE"]["card"], self.cash()), (120.0, D(300)))
 
     def test_excel_import(self):
         self.assertEqual(self.o.get("/api/v1/inventory/products/import-template/").status_code, 200)

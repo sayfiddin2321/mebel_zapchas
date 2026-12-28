@@ -15,7 +15,7 @@ from apps.common.exceptions import BusinessError
 from apps.common.permissions import IsActiveShopMember, make_employee_permission, user_can
 from apps.inventory.models import Product, StockIn, Supplier
 from apps.nasiya.models import Debt, ScheduledSMS
-from apps.reports.services import daily_sales, dead_stock, period_totals, sales_by_seller, stock_value, top_products
+from apps.reports.services import cash_flow, daily_sales, dead_stock, period_totals, sales_by_seller, stock_value, top_products
 from apps.sales.models import CashboxTransaction, Expense, Sale
 
 CanViewReports = make_employee_permission("can_view_reports", restrict_read=True)
@@ -87,6 +87,7 @@ class PeriodReportView(APIView):
             {
                 "start_date": str(start),
                 "end_date": str(end),
+                "cash_flow": cash_flow(shop, start, end),
                 "daily": daily_sales(shop, start, end),
                 "sellers": sales_by_seller(shop, start, end),
                 "top_products": top_products(shop, start, end),

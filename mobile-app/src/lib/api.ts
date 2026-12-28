@@ -1,4 +1,11 @@
-export const DEFAULT_API_BASE = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000/api/v1";
+export function getDefaultApiBase(): string {
+  if (import.meta.env.VITE_API_URL) return import.meta.env.VITE_API_URL;
+  if (typeof window !== "undefined" && window.location.hostname) {
+    return `${window.location.protocol}//${window.location.hostname}:8000/api/v1`;
+  }
+  return "http://127.0.0.1:8000/api/v1";
+}
+export const DEFAULT_API_BASE = getDefaultApiBase();
 export const APP_VERSION_CODE = Number(import.meta.env.VITE_APP_VERSION_CODE || 1);
 export const APP_VERSION_NAME = import.meta.env.VITE_APP_VERSION_NAME || "1.0.0";
 
@@ -13,7 +20,7 @@ export class ApiError extends Error {
   }
 }
 
-export const getApiBase = () => localStorage.getItem(KEYS.base) || DEFAULT_API_BASE;
+export const getApiBase = () => localStorage.getItem(KEYS.base) || getDefaultApiBase();
 export const setApiBase = (url: string) => localStorage.setItem(KEYS.base, url.trim().replace(/\/+$/, ""));
 
 export function saveTokens(access: string, refresh?: string) {

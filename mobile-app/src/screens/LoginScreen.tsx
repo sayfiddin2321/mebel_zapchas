@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Lock, Phone, Server, Store, ArrowRight } from "lucide-react";
+import { Lock, Phone, Server, ArrowRight } from "lucide-react";
 import { getApiBase } from "../lib/api";
 import { getSavedUser, loginMobile, type AuthUser } from "../lib/sync";
 import { useGsapStagger } from "../lib/motion";
@@ -30,18 +30,16 @@ export default function LoginScreen({ expired, onLoggedIn }: {
   }
 
   return (
-    <div ref={ref} className="app-frame flex flex-col justify-center px-6 py-10 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 text-white">
+    <div ref={ref} className="hero !rounded-none min-h-dvh flex flex-col items-center justify-center px-5 py-10">
       <div className="gsap-item mb-8 text-center">
-        <div className="w-16 h-16 mx-auto rounded-2xl bg-blue-600/20 border border-blue-400/30 flex items-center justify-center mb-4">
-          <Store className="w-8 h-8 text-blue-400" />
-        </div>
+        <img src="/icons/icon-192.png" alt="" className="w-20 h-20 mx-auto rounded-3xl shadow-lift mb-4" />
         <h1 className="text-3xl font-bold tracking-tight">MebelPOS</h1>
-        <p className="text-sm text-slate-400 mt-1.5">
-          Mebel zapchastlari do&apos;koni · Offline + Online
+        <p className="text-sm text-brand-100 mt-1.5">
+          Savdo, ombor va nasiya bitta ilovada
         </p>
       </div>
 
-      <form onSubmit={handleSubmit} className="gsap-item bg-white text-slate-900 rounded-3xl p-6 shadow-2xl space-y-4">
+      <form onSubmit={handleSubmit} className="gsap-item w-full max-w-[420px] bg-white text-slate-900 rounded-[28px] p-6 shadow-2xl space-y-4">
         {expired && !error && (
           <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
             Sessiya muddati tugadi. Qayta kiring, yuborilmagan savdolaringiz telefonda saqlangan.
@@ -111,7 +109,7 @@ export default function LoginScreen({ expired, onLoggedIn }: {
           <ArrowRight className="w-4 h-4" />
         </button>
 
-        {import.meta.env.DEV && <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
+        {import.meta.env.DEV && <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-400">
           <button
             type="button"
             onClick={() => {

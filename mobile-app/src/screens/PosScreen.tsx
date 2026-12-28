@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { MapPin, Minus, Plus, ScanLine, ShoppingCart, Trash2, UserRound } from "lucide-react";
-import { db, enqueueOp, makeUuid, type LocalCustomer, type LocalProduct, type LocalSale, type PaymentType } from "../lib/db";
+import { Banknote, CreditCard, HandCoins, MapPin, Minus, Plus, ScanLine, Wallet, ShoppingCart, Trash2, UserRound } from "lucide-react";
+import { db, enqueueOp, makeUuid, type LocalCategory, type LocalCustomer, type LocalProduct, type LocalSale, type PaymentType } from "../lib/db";
 import { can, getShopMeta, type AuthUser } from "../lib/sync";
 import { addDays, formatUZS, localDate, normalizePhone, parseNum, round2, round3 } from "../lib/util";
 import { pulseElement } from "../lib/motion";
-import { Btn, Chip, Empty, Field, inputCls, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
+import { Avatar, Btn, Chip, confirmAsk, Empty, Field, inputCls, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
 import ReceiptSheet from "../components/ReceiptSheet";
 import Scanner from "../components/Scanner";
 
@@ -27,7 +27,12 @@ interface PricedLine extends CartLine {
 }
 
 type PayMode = "CASH" | "CARD" | "SPLIT" | "NASIYA";
-const PAY_LABELS: Record<PayMode, string> = { CASH: "Naqd", CARD: "Karta", SPLIT: "Aralash", NASIYA: "Nasiya" };
+const PAY: Record<PayMode, { label: string; icon: typeof Banknote }> = {
+  CASH: { label: "Naqd", icon: Banknote },
+  CARD: { label: "Karta", icon: CreditCard },
+  SPLIT: { label: "Naqd + karta", icon: Wallet },
+  NASIYA: { label: "Nasiya", icon: HandCoins },
+};
 const CART_KEY = "mebelpos_cart";
 
 function loadCart(): CartLine[] {
@@ -46,6 +51,8 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
   const [customer, setCustomer] = useState<LocalCustomer | null>(null);
   const [showCart, setShowCart] = useState(false);
   const [checkout, setCheckout] = useState(false);
+  const [categories, setCategories] = useState<LocalCategory[]>([]);
+  const [category, setCategory] = useState<number | null>(null);
   const [scanning, setScanning] = useState(false);
   const [receipt, setReceipt] = useState<LocalSale | null>(null);
 
@@ -53,7 +60,8 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
   const meta = getShopMeta();
 
   useEffect(() => {
-    Promise.all([db.products.orderBy("name").toArray(), db.customers.orderBy("full_name").toArray()]).then(([p, c]) => {
+    Promise.all([db.products.orderBy("name").toArray(), db.customers.orderBy("full_name").toArray(), db.categories.orderBy("name").toArray()]).then(([p, c, cats]) => {
+      setCategories(cats);
       setProducts(p);
       setCustomers(c);
     });
@@ -63,13 +71,13 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
 
   const filtered = useMemo(() => {
     const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return products;
     return products.filter((p) => {
+      if (category !== null && p.category_id !== category) return false;
       const text = `${p.name} ${p.barcode} ${p.warehouse_location}`.toLowerCase();
       return words.every((w) => text.includes(w));
     });
-  }, [products, query]);
-  const { shown, more } = useLimited(filtered, query);
+  }, [products, query, category]);
+  const { shown, more } = useLimited(filtered, `${query}${category}`);
 
   const lines = useMemo<PricedLine[]>(() => {
     const byUuid = new Map(products.map((p) => [p.client_uuid, p]));
@@ -150,7 +158,7 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
                     type="button"
                     disabled={u !== l.unit && cart.some((c) => c.uuid === l.uuid && c.unit === u)}
                     onClick={() => patchLine(index, { unit: u, price: null })}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold disabled:opacity-40 ${l.unit === u ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-600"}`}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold disabled:opacity-40 ${l.unit === u ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-600"}`}
                   >
                     {u}
                   </button>
@@ -205,7 +213,7 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
         To&apos;lovga o&apos;tish
       </Btn>
       {lines.length > 0 && (
-        <button type="button" onClick={() => window.confirm("Savat tozalansinmi?") && setCart([])} className="w-full text-xs text-slate-500 py-1">
+        <button type="button" onClick={async () => (await confirmAsk("Savat tozalansinmi?")) && setCart([])} className="w-full text-xs text-slate-500 py-1">
           Savatni tozalash
         </button>
       )}
@@ -213,7 +221,7 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
   );
 
   return (
-    <div className="p-4 pb-44 lg:pb-6 lg:grid lg:grid-cols-[1fr_400px] lg:gap-5 lg:items-start">
+    <div className="p-4 pb-52 lg:pb-6 lg:grid lg:grid-cols-[1fr_400px] lg:gap-5 lg:items-start">
       <div className="space-y-3">
         <form
           className="flex gap-2 sticky top-[68px] z-10"
@@ -233,6 +241,18 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
           </button>
         </form>
 
+        {categories.length > 0 && (
+          <div className="flex gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 lg:mx-0 lg:px-0">
+            <Chip active={category === null} onClick={() => setCategory(null)}>
+              Hammasi
+            </Chip>
+            {categories.map((c) => (
+              <Chip key={c.client_uuid} active={category === c.id} onClick={() => setCategory(c.id)}>
+                {c.name}
+              </Chip>
+            ))}
+          </div>
+        )}
         {filtered.length === 0 && <Empty>Mahsulot topilmadi</Empty>}
         <div className="grid gap-2.5 xl:grid-cols-2">
           {shown.map((p) => (
@@ -240,22 +260,30 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
               type="button"
               key={p.client_uuid}
               onClick={(e) => addToCart(p, e.currentTarget)}
-              className="text-left bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-sm flex items-center justify-between active:bg-blue-50/40 transition"
+              className={`text-left bg-white rounded-2xl p-3 shadow-sm flex items-center gap-3 transition ring-2 ${needed[p.client_uuid] ? "ring-brand-500" : "ring-transparent"}`}
             >
-              <div className="min-w-0 pr-3">
-                <div className="text-sm font-bold text-slate-900 truncate">{p.name}</div>
+              <span className="relative">
+                <Avatar name={p.name} className="w-12 h-12" />
+                {needed[p.client_uuid] > 0 && (
+                  <span className="absolute -top-2 -right-2 min-w-6 h-6 px-1.5 rounded-full bg-brand-600 text-white text-xs font-bold flex items-center justify-center">
+                    {needed[p.client_uuid]}
+                  </span>
+                )}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-semibold text-slate-900 leading-snug">{p.name}</div>
                 <div className="flex flex-wrap items-center gap-2 mt-1">
                   {p.warehouse_location && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 text-[11px] font-semibold">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 text-xs font-semibold">
                       <MapPin className="w-3 h-3" /> {p.warehouse_location}
                     </span>
                   )}
                   <span className={`text-xs font-medium ${p.stock_qty <= p.min_stock ? "text-rose-600 font-bold" : "text-slate-500"}`}>
-                    Qoldiq: {p.stock_qty} {p.base_unit_name}
+                    {p.stock_qty} {p.base_unit_name}
                   </span>
+                  <span className="ml-auto text-sm font-bold text-brand-700 whitespace-nowrap">{formatUZS(p.sell_price)}</span>
                 </div>
               </div>
-              <div className="text-sm font-bold text-blue-700 shrink-0">{formatUZS(p.sell_price)}</div>
             </button>
           ))}
         </div>
@@ -276,7 +304,7 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
         <button
           type="button"
           onClick={() => setShowCart(true)}
-          className="lg:hidden fixed bottom-20 left-1/2 -translate-x-1/2 w-[calc(100%-24px)] max-w-[456px] z-30 bg-slate-950 text-white rounded-2xl p-4 shadow-2xl flex items-center justify-between"
+          className="lg:hidden fixed bottom-[104px] left-1/2 -translate-x-1/2 w-[calc(100%-32px)] max-w-[560px] z-30 bg-brand-800 text-white rounded-2xl p-4 shadow-lift flex items-center justify-between"
         >
           <span className="flex items-center gap-2 text-sm font-semibold">
             <ShoppingCart className="w-5 h-5" /> {lines.length} xil tovar
@@ -350,6 +378,8 @@ function Checkout({ user, lines, total, needed, customers, customer, onCustomer,
   const [downMethod, setDownMethod] = useState<"CASH" | "CARD">("CASH");
   const [dueDate, setDueDate] = useState(addDays(7));
   const [search, setSearch] = useState("");
+  const [half, setHalf] = useState(false);
+  const [address, setAddress] = useState("");
   const [newName, setNewName] = useState("");
   const [newPhone, setNewPhone] = useState("+998");
   const { busy, run } = useBusy();
@@ -358,12 +388,18 @@ function Checkout({ user, lines, total, needed, customers, customer, onCustomer,
   const rawDiscount = percent ? (total * parseNum(discount)) / 100 : parseNum(discount);
   const discountSum = round2(Math.min(total, Math.max(0, rawDiscount)));
   const net = round2(total - discountSum);
-  const card = mode === "CARD" ? net : mode === "SPLIT" ? round2(parseNum(cardPart)) : mode === "NASIYA" && downMethod === "CARD" ? round2(parseNum(downPayment)) : 0;
-  const cash = mode === "CASH" ? net : mode === "SPLIT" ? round2(net - card) : mode === "NASIYA" && downMethod === "CASH" ? round2(parseNum(downPayment)) : 0;
+  const down = half ? round2(parseNum(downPayment)) : 0;
+  const card = mode === "CARD" ? net : mode === "SPLIT" ? round2(parseNum(cardPart)) : mode === "NASIYA" && downMethod === "CARD" ? down : 0;
+  const cash = mode === "CASH" ? net : mode === "SPLIT" ? round2(net - card) : mode === "NASIYA" && downMethod === "CASH" ? down : 0;
   const debt = round2(net - cash - card);
   const change = mode === "CASH" && parseNum(given) > 0 ? parseNum(given) - net : 0;
   const phone = customer?.phone ?? normalizePhone(newPhone);
   const name = customer?.full_name ?? newName.trim();
+
+  const fullAddress = customer?.address || address.trim();
+
+  // Shu raqam boshqa mijozda bo'lsa qarz jimgina uning nomiga yozilib ketmasin
+  const samePhone = customer || !phone ? undefined : customers.find((c) => c.phone === phone);
 
   const matches = search.trim()
     ? customers.filter((c) => `${c.full_name} ${c.phone}`.toLowerCase().includes(search.trim().toLowerCase())).slice(0, 5)
@@ -372,7 +408,11 @@ function Checkout({ user, lines, total, needed, customers, customer, onCustomer,
   let problem = "";
   if (mode === "SPLIT" && (card <= 0 || cash <= 0)) problem = "Karta summasi 0 dan katta va jamidan kichik bo'lsin";
   if (mode === "NASIYA") {
-    if (!phone || !name) problem = "Mijoz ismi va to'liq telefon raqamini kiriting";
+    if (!name) problem = "Mijoz ismini kiriting";
+    else if (!phone) problem = "Telefon raqamini to'liq kiriting";
+    else if (samePhone) problem = "Bu raqam boshqa mijozda bor. Uni tanlang yoki raqamni o'zgartiring";
+    else if (!fullAddress) problem = "Yashash manzilini kiriting";
+    else if (half && down <= 0) problem = "Hozir qancha to'layotganini kiriting";
     else if (cash < 0 || card < 0 || debt <= 0) problem = "Boshlang'ich to'lov savdo summasidan kichik bo'lsin";
     else if (dueDate < localDate()) problem = "Qaytarish sanasi o'tib ketgan";
     else if (customer && customer.credit_limit > 0 && customer.active_debt + debt > customer.credit_limit)
@@ -421,6 +461,8 @@ function Checkout({ user, lines, total, needed, customers, customer, onCustomer,
             client_uuid: debtUuid,
             customer_name: name,
             customer_phone: phone,
+            customer_address: fullAddress,
+            sale_uuid: saleUuid,
             items_summary: lines.map((l) => `${l.product.name} (${l.qtyNum} ${l.unit})`).join(", "),
             total_amount: net,
             initial_payment: round2(cash + card),
@@ -442,6 +484,7 @@ function Checkout({ user, lines, total, needed, customers, customer, onCustomer,
             customer_uuid: customer?.client_uuid ?? null,
             customer_name: name,
             customer_phone: phone,
+            customer_address: debt > 0 ? fullAddress : "",
             due_date: debt > 0 ? dueDate : null,
             debt_client_uuid: debtUuid,
             sold_at: now,
@@ -462,9 +505,9 @@ function Checkout({ user, lines, total, needed, customers, customer, onCustomer,
 
   return (
     <Sheet title="To'lov" onClose={onClose}>
-      <div className="p-4 rounded-2xl bg-slate-950 text-white">
-        <div className="text-xs text-slate-400">To&apos;lanadigan summa</div>
-        <div className="text-3xl font-bold">{formatUZS(net)}</div>
+      <div className="hero p-5">
+        <div className="text-xs text-brand-100">To&apos;lanadigan summa</div>
+        <div className="text-4xl font-bold tracking-tight mt-1">{formatUZS(net)}</div>
         {discountSum > 0 && (
           <div className="text-xs text-amber-300 mt-1">
             Jami {formatUZS(total)}, chegirma {formatUZS(discountSum)}
@@ -518,11 +561,21 @@ function Checkout({ user, lines, total, needed, customers, customer, onCustomer,
       )}
 
       <div className={`grid gap-2 ${modes.length === 4 ? "grid-cols-4" : "grid-cols-3"}`}>
-        {modes.map((m) => (
-          <Chip key={m} active={mode === m} onClick={() => setMode(m)}>
-            {PAY_LABELS[m]}
-          </Chip>
-        ))}
+        {modes.map((m) => {
+          const Icon = PAY[m].icon;
+          return (
+            <button
+              key={m}
+              type="button"
+              onClick={() => setMode(m)}
+              className={`py-3 px-1 rounded-2xl flex flex-col items-center gap-1.5 text-xs font-semibold leading-tight border-2 transition ${
+                mode === m ? "border-brand-600 bg-brand-50 text-brand-800" : "border-slate-200 text-slate-500"
+              }`}
+            >
+              <Icon className="w-6 h-6" /> {PAY[m].label}
+            </button>
+          );
+        })}
       </div>
 
       {mode === "CASH" && (
@@ -546,37 +599,87 @@ function Checkout({ user, lines, total, needed, customers, customer, onCustomer,
         </div>
       )}
       {mode === "NASIYA" && (
-        <div className="space-y-3">
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100">
+            {[false, true].map((value) => (
+              <button
+                key={String(value)}
+                type="button"
+                onClick={() => {
+                  setHalf(value);
+                  if (value && !downPayment) setDownPayment(String(Math.round(net / 2)));
+                }}
+                className={`py-2.5 rounded-xl text-sm font-semibold transition ${half === value ? "bg-white text-brand-800 shadow-sm" : "text-slate-500"}`}
+              >
+                {value ? "Bir qismini to'laydi" : "Hammasi nasiya"}
+              </button>
+            ))}
+          </div>
+          {half && (
+            <div className="space-y-2.5">
+              <Field label="Hozir to'laydi">
+                <NumInput value={downPayment} onChange={(e) => setDownPayment(e.target.value)} className="!text-lg !font-bold" />
+              </Field>
+              <div className="flex flex-wrap gap-2">
+                {[25, 50, 75].map((p) => (
+                  <Chip key={p} active={down === Math.round((net * p) / 100)} onClick={() => setDownPayment(String(Math.round((net * p) / 100)))}>
+                    {p}%
+                  </Chip>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <Chip active={downMethod === "CASH"} onClick={() => setDownMethod("CASH")}>
+                  Naqd
+                </Chip>
+                <Chip active={downMethod === "CARD"} onClick={() => setDownMethod("CARD")}>
+                  Karta
+                </Chip>
+              </div>
+            </div>
+          )}
           {!customer && (
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid sm:grid-cols-2 gap-3">
               <Field label="Mijoz ismi">
-                <input value={newName} onChange={(e) => setNewName(e.target.value)} className={inputCls} />
+                <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Ism familiya" className={inputCls} />
               </Field>
               <Field label="Telefon raqami">
                 <input type="tel" value={newPhone} onChange={(e) => setNewPhone(e.target.value)} className={inputCls} />
               </Field>
             </div>
           )}
-          <div className="grid grid-cols-2 gap-2.5">
-            <Field label="Boshlang'ich to'lov">
-              <NumInput value={downPayment} onChange={(e) => setDownPayment(e.target.value)} placeholder="0" />
-            </Field>
-            <Field label="Qaytarish sanasi">
-              <input type="date" value={dueDate} min={localDate()} onChange={(e) => setDueDate(e.target.value)} className={inputCls} />
-            </Field>
-          </div>
-          {parseNum(downPayment) > 0 && (
-            <div className="flex gap-2">
-              <Chip active={downMethod === "CASH"} onClick={() => setDownMethod("CASH")}>
-                Naqd
-              </Chip>
-              <Chip active={downMethod === "CARD"} onClick={() => setDownMethod("CARD")}>
-                Karta
-              </Chip>
-            </div>
+          {samePhone && (
+            <button type="button" onClick={() => onCustomer(samePhone)} className="w-full text-left flex items-center gap-3 p-3 rounded-2xl bg-amber-50 text-amber-950">
+              <Avatar name={samePhone.full_name} />
+              <span className="flex-1 min-w-0 text-xs">
+                <b className="block text-sm">{samePhone.full_name}</b> Bu raqam shu mijoznikida saqlangan
+              </span>
+              <span className="text-xs font-bold text-brand-700">Tanlash</span>
+            </button>
           )}
-          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-            Nasiyaga qoladi: <b>{formatUZS(Math.max(0, debt))}</b>. Mijozga SMS eslatmalar avtomatik boradi.
+          {!customer?.address && (
+            <Field label="Yashash manzili">
+              <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Tuman, ko'cha, uy" className={inputCls} />
+            </Field>
+          )}
+          <Field label="Qachon qaytaradi">
+            <input type="date" value={dueDate} min={localDate()} onChange={(e) => setDueDate(e.target.value)} className={inputCls} />
+          </Field>
+          <div className="flex gap-2">
+            {[7, 15, 30].map((d) => (
+              <Chip key={d} active={dueDate === addDays(d)} onClick={() => setDueDate(addDays(d))}>
+                {d} kun
+              </Chip>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 rounded-2xl bg-amber-50 text-amber-950 p-4">
+            <div>
+              <div className="text-xs text-amber-800">Hozir to&apos;laydi</div>
+              <div className="text-base font-bold">{formatUZS(down)}</div>
+            </div>
+            <div>
+              <div className="text-xs text-amber-800">Qarz bo&apos;lib qoladi</div>
+              <div className="text-base font-bold">{formatUZS(Math.max(0, debt))}</div>
+            </div>
           </div>
         </div>
       )}
