@@ -1,0 +1,62 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-mebelpos}
+      POSTGRES_USER: ${DB_USER:-mebelpos}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-change_strong_password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  backend:
+    build: ../backend
+    restart: unless-stopped
+    env_file: ../backend/.env
+    environment:
+      DB_ENGINE: postgres
+      DB_HOST: postgres
+      DB_PORT: 5432
+    depends_on:
+      - postgres
+    volumes:
+      - media_data:/app/media
+      - static_data:/app/staticfiles
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  sms-worker:
+    build: ../backend
+    restart: unless-stopped
+    env_file: ../backend/.env
+    environment:
+      DB_ENGINE: postgres
+      DB_HOST: postgres
+      DB_PORT: 5432
+    depends_on:
+      - postgres
+      - backend
+    # Runs dispatch_due_sms every 5 minutes (300s)
+    command: >
+      sh -c "while true; do
+        python manage.py dispatch_due_sms;
+        sleep 300;
+      done"
+
+  superadmin:
+    build:
+      context: ../superadmin
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://api.mebelpos.uz/api/v1}
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:3000:3000"
+
+volumes:
+  pgdata:
+  media_data:
+  static_data:

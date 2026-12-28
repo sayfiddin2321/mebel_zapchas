@@ -1,0 +1,26 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+backend/staticfiles/
+backend/media/
+# Baza va zaxira
+*.sqlite3
+*.sqlite3-journal
+*.bak
+*.sql.gz
+# Maxfiy
+.env
+.env.local
+*.keystore
+*.jks
+# Node
+node_modules/
+.next/
+dist/
+*.tsbuildinfo
+mobile-app/android/
+# Tizim
+.DS_Store
+Thumbs.db
+*.log

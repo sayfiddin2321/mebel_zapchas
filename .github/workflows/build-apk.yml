@@ -1,0 +1,59 @@
+name: Build Android APK (Lenis + GSAP Capacitor)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - "mobile-app/**"
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: "Production Backend API URL (masalan: https://api.mebelpos.uz/api/v1)"
+        required: true
+        default: "https://api.mebelpos.uz/api/v1"
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Install dependencies & Build Web Bundle (Lenis + GSAP)
+        working-directory: mobile-app
+        env:
+          VITE_API_URL: ${{ github.event.inputs.api_base_url || 'https://api.mebelpos.uz/api/v1' }}
+        run: |
+          npm ci || npm install
+          npm run build
+
+      - name: Generate & Sync Capacitor Android Project
+        working-directory: mobile-app
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Compile Installable Android APK (Play Market'siz)
+        working-directory: mobile-app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload Ready-to-Install APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: mebelpos-android-apk
+          path: mobile-app/android/app/build/outputs/apk/debug/app-debug.apk
