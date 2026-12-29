@@ -34,30 +34,54 @@ class EskizSMSProvider(BaseSMSProvider):
     def _get_token(self) -> str:
         if EskizSMSProvider._token_cache:
             return EskizSMSProvider._token_cache
+        if not settings.ESKIZ_EMAIL or not settings.ESKIZ_PASSWORD:
+            raise SMSDeliveryError("ESKIZ_EMAIL va ESKIZ_PASSWORD deploy/.env faylida kiritilmagan.")
         resp = requests.post(
             "https://notify.eskiz.uz/api/auth/login",
             data={"email": settings.ESKIZ_EMAIL, "password": settings.ESKIZ_PASSWORD},
             timeout=15,
         )
         if resp.status_code != 200:
-            raise SMSDeliveryError(f"Eskiz auth failed: {resp.status_code} {resp.text}")
+            raise SMSDeliveryError(f"Eskiz login xatosi: {resp.status_code} {resp.text}")
         token = resp.json().get("data", {}).get("token")
         if not token:
-            raise SMSDeliveryError("Eskiz auth response missing token")
+            raise SMSDeliveryError("Eskiz javobida token topilmadi.")
         EskizSMSProvider._token_cache = token
         return token
 
+    def get_balance(self) -> dict:
+        token = self._get_token()
+        resp = requests.get(
+            "https://notify.eskiz.uz/api/user/get-limit",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=15,
+        )
+        if resp.status_code == 401:
+            EskizSMSProvider._token_cache = None
+            token = self._get_token()
+            resp = requests.get(
+                "https://notify.eskiz.uz/api/user/get-limit",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=15,
+            )
+        if resp.status_code != 200:
+            raise SMSDeliveryError(f"Eskiz balans tekshirish xatosi: {resp.status_code} {resp.text}")
+        return resp.json()
+
     def send(self, phone: str, message: str, sender_name: str = "") -> str:
         clean_phone = "".join(ch for ch in phone if ch.isdigit())
+        if len(clean_phone) == 9:
+            clean_phone = "998" + clean_phone
         token = self._get_token()
+        payload = {
+            "mobile_phone": clean_phone,
+            "message": message,
+            "from": (sender_name or settings.ESKIZ_FROM or "4546").strip(),
+        }
         resp = requests.post(
             "https://notify.eskiz.uz/api/message/sms/send",
             headers={"Authorization": f"Bearer {token}"},
-            data={
-                "mobile_phone": clean_phone,
-                "message": message,
-                "from": sender_name or settings.ESKIZ_FROM or "4546",
-            },
+            data=payload,
             timeout=15,
         )
         if resp.status_code == 401:
@@ -66,16 +90,15 @@ class EskizSMSProvider(BaseSMSProvider):
             resp = requests.post(
                 "https://notify.eskiz.uz/api/message/sms/send",
                 headers={"Authorization": f"Bearer {token}"},
-                data={
-                    "mobile_phone": clean_phone,
-                    "message": message,
-                    "from": sender_name or settings.ESKIZ_FROM or "4546",
-                },
+                data=payload,
                 timeout=15,
             )
         if resp.status_code not in (200, 201):
-            raise SMSDeliveryError(f"Eskiz send failed: {resp.status_code} {resp.text}")
-        return str(resp.json().get("id", ""))
+            raise SMSDeliveryError(f"Eskiz yuborish xatosi: {resp.status_code} {resp.text}")
+        body = resp.json()
+        if str(body.get("status", "")).lower() == "error":
+            raise SMSDeliveryError(f"Eskiz xatosi: {body.get('message') or body}")
+        return str(body.get("id", ""))
 
 
 class PlayMobileSMSProvider(BaseSMSProvider):

@@ -52,7 +52,7 @@ services:
     depends_on:
       backend:
         condition: service_healthy
-    command: ["sh", "-c", "while true; do python manage.py dispatch_due_sms || true; sleep 60; done"]
+    command: ["sh", "-c", "while true; do python manage.py dispatch_due_sms || true; sleep 10; done"]
 
   # Har kuni zaxira, oxirgi 30 kunlik saqlanadi + ixtiyoriy Telegram kanalga avtomatik yuborish
   backup:

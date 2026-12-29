@@ -136,8 +136,10 @@ MEDIA_ROOT = BASE_DIR / "media"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 CORS_ALLOW_ALL_ORIGINS = DEBUG
-# https://localhost - Capacitor Android ilovasining manzili
-CORS_ALLOWED_ORIGINS = sorted({*env_list("CORS_ALLOWED_ORIGINS", "http://localhost:3000"), "https://localhost"})
+# https://localhost va capacitor://localhost - Android/iOS Capacitor ilovalari manzili
+CORS_ALLOWED_ORIGINS = sorted(
+    {*env_list("CORS_ALLOWED_ORIGINS", "http://localhost:3000"), "https://localhost", "capacitor://localhost", "http://localhost"}
+)
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (

@@ -51,13 +51,20 @@ Eslatma ({dokon_nomi}): Hurmatli {mijoz_ismi}, bugun ({sana}) nasiya to'lov kuni
 4. Serverni yangilang:
    ```bash
    cd /opt/mebelpos/deploy
-   sudo docker compose up -d backend sms_worker
+   sudo docker compose up -d backend sms-worker
    ```
 
 > **Eslatma:** Agar **PlayMobile** ishlatsangiz, `.env` ga `SMS_PROVIDER=playmobile`, `PLAYMOBILE_USERNAME`, `PLAYMOBILE_PASSWORD`, `PLAYMOBILE_ORIGINATOR=3700` yozishingiz kifoya — kodda PlayMobile provayderi ham tayyor ulab qo'yilgan!
 
 ---
 
-## 3. SMS sinovdan o'tkazish
+## 3. Eskiz.uz ulanishini 1 buyruq bilan sinash
 
-Serverga ulangandan keyin Super Admin panelidan do'konning **SMS balansi** (`sms_balance`) > 0 ekanligini tekshiring va ilovada bitta test nasiya yarating — SMS 1–5 soniyada mijoz telefoniga yetib boradi va **Nasiya → SMS eslatmalar** bo'limida `Yuborildi` deb ko'rinadi.
+Serverda quyidagi buyruqni yozsangiz, Eskiz.uz loginini, balansingizni tekshiradi va telefoningizga 1 ta sinov SMS yuboradi:
+
+```bash
+cd /opt/mebelpos/deploy
+sudo docker compose exec backend python manage.py test_sms +998901112233
+```
+
+Keyin Super Admin panelidan do'konning **SMS balansi** (`sms_balance`) > 0 ekanligini tekshiring va ilovada bitta test nasiya yarating — SMS 1–10 soniyada mijoz telefoniga yetib boradi va **Nasiya → SMS eslatmalar** bo'limida `Yuborildi` deb ko'rinadi.
