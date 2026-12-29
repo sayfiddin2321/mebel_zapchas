@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { FileDown, FileSpreadsheet, Undo2 } from "lucide-react";
 import { useItemLines } from "../components/ItemLines";
 import { db, enqueueUpsert, makeUuid, type LocalCustomer, type LocalProduct, type LocalSupplier } from "../lib/db";
-import { api, apiRaw, getApiBase, normalizeApiBase, setApiBase, type Page } from "../lib/api";
+import { api, apiRaw, type Page } from "../lib/api";
 import { can, type AuthUser, type Permission } from "../lib/sync";
 import { saveBlob } from "../lib/files";
 import { addDays, formatUZS, localDate, localDateTime, localTime, matchesSearch, normalizePhone, parseNum } from "../lib/util";
@@ -682,7 +682,6 @@ export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
   const [units, setUnits] = useState<Array<{ id: number; name: string; short_name: string }>>([]);
   const [newCat, setNewCat] = useState("");
   const [newUnit, setNewUnit] = useState({ name: "", short_name: "" });
-  const [serverUrl, setServerUrl] = useState(() => getApiBase());
   const { busy, run } = useBusy();
   const loadMeta = useCallback(() => {
     api<Page<{ id: number; name: string }>>("/inventory/categories/").then((r) => setCategories(r.results || [])).catch(() => undefined);
@@ -735,13 +734,6 @@ export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
     onDataChanged();
     toast("O'lchov birligi qo'shildi");
   });
-  const saveServer = () => {
-    const normalized = normalizeApiBase(serverUrl);
-    setApiBase(normalized);
-    setServerUrl(normalized);
-    toast(`Server manzili saqlandi: ${normalized}`);
-    onDataChanged();
-  };
   return (
     <div className="p-4 pt-1 pb-32 space-y-3 lg:max-w-3xl">
       <ScreenHeader title="Do'kon sozlamalari" onBack={onBack} />
@@ -793,15 +785,6 @@ export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
               {u.name} ({u.short_name})
             </span>
           ))}
-        </div>
-      </div>
-
-      <div className={`${cardCls} space-y-2.5`}>
-        <div className="text-sm font-bold">Server manzili (Domen / API)</div>
-        <p className="text-xs text-slate-500">Yangi serverga o&apos;tganda shu yerdan domen manzilini yozib saqlasangiz kifoya (masalan: <code>api.domeningiz.uz</code>).</p>
-        <div className="flex gap-2">
-          <input value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} className={`${inputCls} font-mono text-xs`} />
-          <Btn small tone="gray" onClick={saveServer}>Saqlash</Btn>
         </div>
       </div>
 

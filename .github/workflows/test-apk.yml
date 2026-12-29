@@ -7,6 +7,11 @@ on:
     branches: [main]
     paths: ["mobile-app/**", ".github/workflows/test-apk.yml"]
   workflow_dispatch:
+    inputs:
+      api_url:
+        description: "Default API manzili (masalan http://192.168.0.248:8000/api/v1 yoki https://api.domeningiz.uz/api/v1)"
+        required: false
+        default: "http://192.168.0.248:8000/api/v1"
 
 permissions:
   contents: write # Releases bo'limiga APK qo'yish uchun
@@ -17,6 +22,7 @@ jobs:
     env:
       MEBELPOS_ALLOW_HTTP: "1"
       VERSION_CODE: ${{ github.run_number }}
+      API_URL: ${{ inputs.api_url || 'http://192.168.0.248:8000/api/v1' }}
       KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -33,11 +39,9 @@ jobs:
           distribution: temurin
           java-version: "17"
       - name: Veb qismini yig'ish
-        env:
-          VITE_API_URL: https://api.mebelpos.uz/api/v1
         run: |
           npm ci
-          VITE_APP_VERSION_CODE="$VERSION_CODE" VITE_APP_VERSION_NAME="1.0.$VERSION_CODE" npm run build
+          VITE_API_URL="$API_URL" VITE_APP_VERSION_CODE="$VERSION_CODE" VITE_APP_VERSION_NAME="1.0.$VERSION_CODE" npm run build
       - name: Imzolangan universal APK yig'ish
         run: |
           npx cap add android

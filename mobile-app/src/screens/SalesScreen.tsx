@@ -7,7 +7,7 @@ import { Btn, Chip, Empty, Field, inputCls, NumInput, ScreenHeader, SearchBox, S
 import ReceiptSheet from "../components/ReceiptSheet";
 
 export const PAYMENT_LABELS: Record<string, string> = {
-  CASH: "Naqd", CARD: "Karta", SPLIT: "Naqd + Karta", NASIYA: "Nasiya", MIXED: "Qisman nasiya",
+  CASH: "Naqd", CARD: "Karta", SPLIT: "Naqd + Karta", NASIYA: "Nasiya", MIXED: "Nasiya",
 };
 
 export default function SalesScreen({ onBack, onDataChanged, refreshTick }: { onBack: () => void; onDataChanged: () => void; refreshTick: number }) {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Banknote, CreditCard, Eye, EyeOff, HandCoins, MapPin, Minus, Plus, ScanLine, Wallet, ShoppingCart, Trash2, UserRound } from "lucide-react";
+import { Banknote, ChevronDown, CreditCard, Eye, EyeOff, HandCoins, MapPin, Maximize2, Minimize2, Minus, Pencil, Plus, ScanLine, Wallet, ShoppingCart, Trash2, UserRound } from "lucide-react";
 import { db, enqueueOp, makeUuid, type LocalCategory, type LocalCustomer, type LocalProduct, type LocalQuote, type LocalSale, type PaymentType } from "../lib/db";
 import { can, getShopMeta, type AuthUser } from "../lib/sync";
 import { addDays, formatUZS, localDate, matchesSearch, normalizePhone, parseNum, round2, round3 } from "../lib/util";
@@ -54,6 +54,8 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
   const [cart, setCart] = useState<CartLine[]>(loadCart);
   const [customer, setCustomer] = useState<LocalCustomer | null>(null);
   const [showCart, setShowCart] = useState(false);
+  const [wideCart, setWideCart] = useState(false);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [checkout, setCheckout] = useState(false);
   const [categories, setCategories] = useState<LocalCategory[]>([]);
   const [category, setCategory] = useState<number | null>(null);
@@ -151,142 +153,211 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
   const patchLine = (index: number, patch: Partial<CartLine>) => setCart((prev) => prev.map((c, i) => (i === index ? { ...c, ...patch } : c)));
   const removeLine = (index: number) => setCart((prev) => prev.filter((_, i) => i !== index));
 
-  const cartPanel = (
-    <div className="space-y-2.5">
+  const renderCartItems = (twoCol = false) => (
+    <div className={twoCol ? "grid gap-2.5 md:grid-cols-2 items-start" : "space-y-1.5"}>
       {lines.length === 0 && (
-        <div className="py-10 text-center text-sm text-slate-400">
+        <div className="py-10 text-center text-sm text-slate-400 col-span-full">
           Savat bo&apos;sh. Mahsulotni bosing yoki shtrix-kodni skanerlang.
         </div>
       )}
       {lines.map((l) => {
+        const key = `${l.uuid}-${l.unit}`;
         const index = cart.findIndex((c) => c.uuid === l.uuid && c.unit === l.unit);
         const short = needed[l.uuid] > l.product.stock_qty;
+        const isOpen = expandedKey === key;
+        const lineProfit = l.unitCost !== null ? (l.unitPrice - l.unitCost) * l.qtyNum : null;
         return (
-          <div key={`${l.uuid}-${l.unit}`} className="p-3 rounded-2xl border border-slate-200/90 bg-slate-50/60 space-y-2 min-w-0">
-            <div className="flex items-start justify-between gap-2">
-              <div className="text-sm font-semibold text-slate-900 leading-snug min-w-0 flex-1 break-words">{l.product.name}</div>
+          <div
+            key={key}
+            className={`rounded-2xl border transition min-w-0 ${
+              isOpen
+                ? "border-brand-400 bg-brand-50/30 p-3 shadow-sm space-y-2.5"
+                : short
+                  ? "border-rose-200 bg-rose-50/40 px-3 py-2"
+                  : "border-slate-200/80 bg-slate-50/60 hover:bg-white px-3 py-2"
+            }`}
+          >
+            {/* Ixcham 1-qator: Nomi + miqdor + summa + o'chirish */}
+            <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
-                aria-label="Savatdan olib tashlash"
-                onClick={() => removeLine(index)}
-                className="p-1.5 -m-1 rounded-lg text-rose-500 hover:bg-rose-50 shrink-0 transition"
+                onClick={() => setExpandedKey(isOpen ? null : key)}
+                className="min-w-0 flex-1 text-left group"
               >
-                <Trash2 className="w-4 h-4" />
+                <div className="text-[13px] font-semibold text-slate-900 truncate group-hover:text-brand-700 leading-tight">
+                  {l.product.name}
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500 mt-0.5 leading-tight">
+                  <span>
+                    {l.qtyNum} {l.unit} × {l.unitPrice.toLocaleString("ru-RU")}
+                  </span>
+                  {short && <span className="text-rose-600 font-bold">· Qoldiq: {l.product.stock_qty}</span>}
+                  {showProfit && lineProfit !== null && (
+                    <span className={`font-semibold ${lineProfit < 0 ? "text-rose-600" : "text-emerald-700"}`}>
+                      · {lineProfit >= 0 ? "+" : ""}{Math.round(lineProfit).toLocaleString("ru-RU")}
+                    </span>
+                  )}
+                </div>
               </button>
-            </div>
-            {l.product.conversions.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {[l.product.base_unit_name, ...l.product.conversions.map((c) => c.from_unit_name)].map((u) => (
-                  <button
-                    key={u}
-                    type="button"
-                    disabled={u !== l.unit && cart.some((c) => c.uuid === l.uuid && c.unit === u)}
-                    onClick={() => patchLine(index, { unit: u, price: null })}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold disabled:opacity-40 ${l.unit === u ? "bg-brand-600 text-white" : "bg-white border border-slate-200 text-slate-600"}`}
-                  >
-                    {u}
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-1.5 shrink-0">
+
+              {/* Ixcham pill stepper */}
+              <div className="flex items-center rounded-xl bg-white border border-slate-200 shrink-0 overflow-hidden">
                 <button
                   type="button"
                   aria-label="Kamaytirish"
                   onClick={() => (l.qtyNum <= 1 ? removeLine(index) : patchLine(index, { qty: String(round3(l.qtyNum - 1)) }))}
-                  className="w-8 h-8 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 flex items-center justify-center shrink-0"
+                  className="w-7 h-7 flex items-center justify-center hover:bg-slate-100 text-slate-600"
                 >
-                  <Minus className="w-3.5 h-3.5" />
+                  <Minus className="w-3 h-3" />
                 </button>
-                <NumInput
-                  aria-label="Miqdor"
-                  value={l.qty}
-                  onChange={(e) => patchLine(index, { qty: e.target.value })}
-                  className="!w-14 text-center text-sm font-bold !px-1 !py-1.5 !bg-white"
-                />
+                <button
+                  type="button"
+                  onClick={() => setExpandedKey(isOpen ? null : key)}
+                  className="min-w-7 px-1 text-center text-xs font-bold text-slate-900 tabular-nums"
+                  title="Miqdor va narxni tahrirlash"
+                >
+                  {l.qtyNum}
+                </button>
                 <button
                   type="button"
                   aria-label="Ko'paytirish"
                   onClick={() => patchLine(index, { qty: String(round3(l.qtyNum + 1)) })}
-                  className="w-8 h-8 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 flex items-center justify-center shrink-0"
+                  className="w-7 h-7 flex items-center justify-center hover:bg-slate-100 text-slate-600"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-3 h-3" />
                 </button>
               </div>
-              <b className="text-sm sm:text-base text-slate-900 text-right tabular-nums leading-tight">{formatUZS(l.subtotal)}</b>
+
+              <div className="text-right shrink-0">
+                <div className="text-xs sm:text-[13px] font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                  {Math.round(l.subtotal).toLocaleString("ru-RU")}
+                </div>
+                <div className="flex items-center justify-end gap-1.5 mt-0.5">
+                  <button
+                    type="button"
+                    aria-label="Tahrirlash"
+                    onClick={() => setExpandedKey(isOpen ? null : key)}
+                    className={`text-[10px] inline-flex items-center gap-0.5 font-semibold ${isOpen ? "text-brand-700" : "text-slate-400 hover:text-brand-700"}`}
+                  >
+                    {isOpen ? <ChevronDown className="w-3 h-3 rotate-180" /> : <Pencil className="w-2.5 h-2.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="O'chirish"
+                    onClick={() => removeLine(index)}
+                    className="text-rose-400 hover:text-rose-600"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
             </div>
-            <div className="flex items-center gap-2 text-xs">
-              <span className="text-slate-500 shrink-0">1 {l.unit}:</span>
-              {canDiscount ? (
-                <NumInput
-                  aria-label="Sotish narxi"
-                  value={l.price ?? String(l.listPrice)}
-                  onChange={(e) => patchLine(index, { price: e.target.value })}
-                  className="!py-1.5 !px-2.5 min-w-0 flex-1 text-xs sm:text-sm font-bold !bg-white"
-                />
-              ) : (
-                <span className="font-semibold text-slate-800">{formatUZS(l.unitPrice)}</span>
-              )}
-              {l.unitPrice !== l.listPrice && (
-                <button type="button" onClick={() => patchLine(index, { price: null })} className="shrink-0 font-semibold text-brand-700 underline">
-                  Asli {l.listPrice.toLocaleString("ru-RU")}
-                </button>
-              )}
-            </div>
-            {canCost && l.unitCost !== null && l.unitPrice < l.unitCost && (
-              <div className="text-xs font-semibold text-rose-600">
-                Kelish narxidan past, zarar{showProfit && `: ${formatUZS((l.unitCost - l.unitPrice) * l.qtyNum)}`}
+
+            {/* Bosilganda ochiladigan tahrirlash qismi (narx, birlik, aniq miqdor) */}
+            {isOpen && (
+              <div className="pt-2 border-t border-brand-200/60 space-y-2">
+                {l.product.conversions.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {[l.product.base_unit_name, ...l.product.conversions.map((c) => c.from_unit_name)].map((u) => (
+                      <button
+                        key={u}
+                        type="button"
+                        disabled={u !== l.unit && cart.some((c) => c.uuid === l.uuid && c.unit === u)}
+                        onClick={() => patchLine(index, { unit: u, price: null })}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold disabled:opacity-40 ${l.unit === u ? "bg-brand-600 text-white" : "bg-white border border-slate-200 text-slate-600"}`}
+                      >
+                        {u}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <span className="text-[11px] font-semibold text-slate-500">Miqdor ({l.unit})</span>
+                    <NumInput
+                      aria-label="Miqdor"
+                      value={l.qty}
+                      onChange={(e) => patchLine(index, { qty: e.target.value })}
+                      className="!py-1.5 !px-2.5 mt-0.5 text-sm font-bold !bg-white"
+                    />
+                  </div>
+                  <div>
+                    <span className="text-[11px] font-semibold text-slate-500">1 {l.unit} narxi</span>
+                    {canDiscount ? (
+                      <NumInput
+                        aria-label="Sotish narxi"
+                        value={l.price ?? String(l.listPrice)}
+                        onChange={(e) => patchLine(index, { price: e.target.value })}
+                        className="!py-1.5 !px-2.5 mt-0.5 text-sm font-bold !bg-white"
+                      />
+                    ) : (
+                      <div className="py-2 text-sm font-bold text-slate-800">{formatUZS(l.unitPrice)}</div>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <span className={short ? "text-rose-600 font-semibold" : ""}>
+                    Qoldiq: {l.product.stock_qty} {l.product.base_unit_name}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {showProfit && l.unitCost !== null && <span>Kelish: {formatUZS(l.unitCost)}</span>}
+                    {l.unitPrice !== l.listPrice && (
+                      <button type="button" onClick={() => patchLine(index, { price: null })} className="font-semibold text-brand-700 underline">
+                        Asli {l.listPrice.toLocaleString("ru-RU")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {canCost && l.unitCost !== null && l.unitPrice < l.unitCost && (
+                  <div className="text-xs font-semibold text-rose-600">
+                    Kelish narxidan past, zarar{showProfit && `: ${formatUZS((l.unitCost - l.unitPrice) * l.qtyNum)}`}
+                  </div>
+                )}
               </div>
             )}
-            <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] pt-1 border-t border-slate-200/70">
-              <span className={short ? "text-rose-600 font-semibold" : "text-slate-500"}>
-                Qoldiq: {l.product.stock_qty} {l.product.base_unit_name}
-              </span>
-              {showProfit &&
-                (l.unitCost === null ? (
-                  <span className="text-slate-400">Kelish narxi yo&apos;q</span>
-                ) : (
-                  <span className="text-slate-500 text-right">
-                    Kelish {formatUZS(l.unitCost)}
-                    {l.unitPrice >= l.unitCost && <b className="ml-1.5 text-emerald-700">+{formatUZS((l.unitPrice - l.unitCost) * l.qtyNum)}</b>}
-                  </span>
-                ))}
-            </div>
           </div>
         );
       })}
     </div>
   );
+  const cartPanel = renderCartItems(false);
 
   const cartFooter = (
-    <div className="space-y-2.5 pt-2 border-t border-slate-100">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm text-slate-500">{lines.length} xil tovar</span>
+    <div className="space-y-2 pt-2.5 border-t border-slate-100">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-xs font-semibold text-slate-500">{lines.length} xil tovar</span>
         <span className="text-lg sm:text-xl font-bold text-slate-900 tabular-nums">{formatUZS(total)}</span>
       </div>
       {canCost && lines.length > 0 && (
-        <div className="flex items-center justify-between text-xs sm:text-sm">
-          <button type="button" onClick={toggleProfit} className="flex items-center gap-1.5 text-slate-500 hover:text-slate-700">
-            {hideProfit ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />} {hideProfit ? "Foydani ko'rsatish" : "Sof foyda"}
+        <div className="flex items-center justify-between text-xs">
+          <button type="button" onClick={toggleProfit} className="flex items-center gap-1 text-slate-500 hover:text-slate-700">
+            {hideProfit ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />} {hideProfit ? "Foydani ko'rsatish" : "Sof foyda"}
           </button>
           {showProfit && <Profit value={cost === null ? null : total - cost} />}
         </div>
       )}
       {cartProblem && <div className="text-xs font-semibold text-rose-600">{cartProblem}</div>}
-      <Btn disabled={!lines.length || Boolean(cartProblem) || meta?.subscription_expired} onClick={() => setCheckout(true)}>
-        To&apos;lovga o&apos;tish
-      </Btn>
-      {lines.length > 0 && !meta?.subscription_expired && (
-        <Btn tone="gray" disabled={Boolean(cartProblem)} onClick={() => setShowQuoteSheet(true)}>
-          Smeta / Bron saqlash
+      <div className="grid grid-cols-[1fr_auto] gap-2">
+        <Btn disabled={!lines.length || Boolean(cartProblem) || meta?.subscription_expired} onClick={() => { setWideCart(false); setCheckout(true); }}>
+          To&apos;lovga o&apos;tish
         </Btn>
-      )}
+        {lines.length > 0 && !meta?.subscription_expired && (
+          <Btn
+            tone="gray"
+            disabled={Boolean(cartProblem)}
+            onClick={() => { setWideCart(false); setShowQuoteSheet(true); }}
+            className="!w-auto !px-3.5"
+            title="Smeta / Bron saqlash"
+          >
+            Smeta
+          </Btn>
+        )}
+      </div>
       {lines.length > 0 && (
         <button
           type="button"
           onClick={async () => (await confirmAsk("Savat tozalansinmi?")) && setCart([])}
-          className="w-full text-xs font-medium text-slate-500 hover:text-rose-600 py-1.5 transition"
+          className="w-full text-[11px] font-medium text-slate-400 hover:text-rose-600 py-0.5 transition"
         >
           Savatni tozalash
         </button>
@@ -371,34 +442,101 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
         {more}
       </div>
 
-      {/* Kompyuter: savat doim o'ng tomonda ko'rinib turadi */}
-      <aside className="hidden lg:flex flex-col sticky top-[76px] max-h-[calc(100dvh-96px)] bg-white rounded-3xl border border-slate-200/90 shadow-sm p-4 gap-3">
-        <div className="flex items-center justify-between shrink-0">
-          <div className="text-base font-bold text-slate-900 flex items-center gap-2">
-            <ShoppingCart className="w-4 h-4 text-brand-700" /> Savat
+      {/* Kompyuter: ixcham savat paneli + 1 bosishda keng ekranli ko'rinish */}
+      <aside className="hidden lg:flex flex-col sticky top-[76px] max-h-[calc(100dvh-96px)] bg-white rounded-3xl border border-slate-200/90 shadow-sm p-3.5 gap-2.5">
+        <div className="flex items-center justify-between gap-2 shrink-0 px-0.5">
+          <div className="text-sm font-bold text-slate-900 flex items-center gap-2">
+            <span className="w-7 h-7 rounded-xl bg-brand-600 text-white flex items-center justify-center">
+              <ShoppingCart className="w-3.5 h-3.5" />
+            </span>
+            <span>Savat</span>
+            {lines.length > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 text-xs font-bold">{lines.length}</span>
+            )}
           </div>
           {lines.length > 0 && (
-            <span className="px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 text-xs font-bold">{lines.length}</span>
+            <button
+              type="button"
+              onClick={() => setWideCart(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-brand-50 hover:text-brand-700 text-[11px] font-semibold text-slate-600 transition"
+              title="Savatni keng oynada ochish"
+            >
+              <Maximize2 className="w-3.5 h-3.5" /> Kengaytirish
+            </button>
           )}
         </div>
-        <div data-lenis-prevent className="flex-1 min-h-0 overflow-y-auto thin-scroll pr-1">
+        <div data-lenis-prevent className="flex-1 min-h-0 overflow-y-auto thin-scroll pr-0.5">
           {cartPanel}
         </div>
         <div className="shrink-0">{cartFooter}</div>
       </aside>
 
-      {/* Telefon: pastki savat tugmasi */}
+      {/* Keng ekranli Savat (katta buyurtmalar uchun 2 ustunli qulay oyna) */}
+      {wideCart && !checkout && (
+        <div className="fixed inset-0 z-50 bg-brand-950/55 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => setWideCart(false)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            data-lenis-prevent
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-5xl max-h-[88dvh] bg-white rounded-[28px] shadow-lift flex flex-col overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <span className="w-9 h-9 rounded-2xl bg-brand-600 text-white flex items-center justify-center">
+                  <ShoppingCart className="w-4 h-4" />
+                </span>
+                <div>
+                  <div className="text-base font-bold text-slate-900">Savat — {lines.length} xil tovar</div>
+                  <div className="text-xs text-slate-500">Istalgan mahsulotni bosib narx, birlik va miqdorni tahrirlang</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWideCart(false)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700"
+              >
+                <Minimize2 className="w-4 h-4" /> Yopish
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto thin-scroll p-5">
+              {renderCartItems(true)}
+            </div>
+            <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/70 shrink-0">
+              {cartFooter}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Telefon: zamonaviy suzuvchi savat paneli + tezkor to'lov tugmasi */}
       {lines.length > 0 && (
-        <button
-          type="button"
-          onClick={() => setShowCart(true)}
-          className="lg:hidden fixed bottom-[104px] left-1/2 -translate-x-1/2 w-[calc(100%-32px)] max-w-[560px] z-30 bg-brand-800 text-white rounded-2xl p-4 shadow-lift flex items-center justify-between"
-        >
-          <span className="flex items-center gap-2 text-sm font-semibold">
-            <ShoppingCart className="w-5 h-5" /> {lines.length} xil tovar
-          </span>
-          <span className="text-lg font-bold">{formatUZS(total)}</span>
-        </button>
+        <div className="lg:hidden fixed bottom-[86px] left-1/2 -translate-x-1/2 w-[calc(100%-24px)] max-w-[540px] z-30 bg-brand-900/95 backdrop-blur-md text-white rounded-[22px] p-2 pl-3.5 shadow-lift flex items-center gap-2 border border-white/10">
+          <button
+            type="button"
+            onClick={() => setShowCart(true)}
+            className="flex-1 min-w-0 flex items-center gap-2.5 text-left py-1.5"
+          >
+            <span className="relative shrink-0 w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center">
+              <ShoppingCart className="w-4 h-4" />
+              <span className="absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-amber-400 text-brand-950 text-[11px] font-extrabold flex items-center justify-center">
+                {lines.length}
+              </span>
+            </span>
+            <span className="min-w-0">
+              <span className="block text-[11px] text-brand-200 leading-none">Savatni ko&apos;rish</span>
+              <span className="block text-base font-bold leading-tight truncate tabular-nums mt-0.5">{formatUZS(total)}</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            disabled={Boolean(cartProblem) || meta?.subscription_expired}
+            onClick={() => setCheckout(true)}
+            className="shrink-0 px-4 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-brand-950 text-xs font-extrabold transition disabled:opacity-40"
+          >
+            To&apos;lov →
+          </button>
+        </div>
       )}
       {showCart && !checkout && (
         <Sheet title="Savat" onClose={() => setShowCart(false)}>
@@ -606,7 +744,6 @@ function Checkout({ user, lines, total, cost, needed, customers, customer, onCus
   const [downMethod, setDownMethod] = useState<"CASH" | "CARD">("CASH");
   const [dueDate, setDueDate] = useState(addDays(7));
   const [search, setSearch] = useState("");
-  const [half, setHalf] = useState(false);
   const [address, setAddress] = useState("");
   const [newName, setNewName] = useState("");
   const [newPhone, setNewPhone] = useState("+998");
@@ -616,7 +753,7 @@ function Checkout({ user, lines, total, cost, needed, customers, customer, onCus
   const rawDiscount = percent ? (total * parseNum(discount)) / 100 : parseNum(discount);
   const discountSum = round2(Math.min(total, Math.max(0, rawDiscount)));
   const net = round2(total - discountSum);
-  const down = half ? round2(parseNum(downPayment)) : 0;
+  const down = mode === "NASIYA" ? Math.max(0, round2(parseNum(downPayment))) : 0;
   const card = mode === "CARD" ? net : mode === "SPLIT" ? round2(parseNum(cardPart)) : mode === "NASIYA" && downMethod === "CARD" ? down : 0;
   const cash = mode === "CASH" ? net : mode === "SPLIT" ? round2(net - card) : mode === "NASIYA" && downMethod === "CASH" ? down : 0;
   const debt = round2(net - cash - card);
@@ -640,8 +777,8 @@ function Checkout({ user, lines, total, cost, needed, customers, customer, onCus
     else if (!phone) problem = "Telefon raqamini to'liq kiriting";
     else if (samePhone) problem = "Bu raqam boshqa mijozda bor. Uni tanlang yoki raqamni o'zgartiring";
     else if (!fullAddress) problem = "Yashash manzilini kiriting";
-    else if (half && down <= 0) problem = "Hozir qancha to'layotganini kiriting";
-    else if (cash < 0 || card < 0 || debt <= 0) problem = "Boshlang'ich to'lov savdo summasidan kichik bo'lsin";
+    else if (down >= net) problem = "To'liq to'layotgan bo'lsa Naqd yoki Karta rejimini tanlang";
+    else if (cash < 0 || card < 0 || debt <= 0) problem = "Hozir to'langan summa jamidan kichik bo'lsin";
     else if (dueDate < localDate()) problem = "Qaytarish sanasi o'tib ketgan";
     else if (customer && customer.credit_limit > 0 && customer.active_debt + debt > customer.credit_limit)
       problem = `Nasiya limiti oshadi (limit ${formatUZS(customer.credit_limit)}, qarzi ${formatUZS(customer.active_debt)})`;
@@ -833,44 +970,28 @@ function Checkout({ user, lines, total, cost, needed, customers, customer, onCus
         </div>
       )}
       {mode === "NASIYA" && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100">
-            {[false, true].map((value) => (
-              <button
-                key={String(value)}
-                type="button"
-                onClick={() => {
-                  setHalf(value);
-                  if (value && !downPayment) setDownPayment(String(Math.round(net / 2)));
-                }}
-                className={`py-2.5 rounded-xl text-sm font-semibold transition ${half === value ? "bg-white text-brand-800 shadow-sm" : "text-slate-500"}`}
-              >
-                {value ? "Bir qismini to'laydi" : "Hammasi nasiya"}
-              </button>
-            ))}
-          </div>
-          {half && (
-            <div className="space-y-2.5">
-              <Field label="Hozir to'laydi">
-                <NumInput value={downPayment} onChange={(e) => setDownPayment(e.target.value)} className="!text-lg !font-bold" />
-              </Field>
-              <div className="flex flex-wrap gap-2">
-                {[25, 50, 75].map((p) => (
+        <div className="space-y-3.5">
+          <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2.5">
+            <Field label="Hozir bergan puli (bo'sh yoki 0 = hammasi nasiya)">
+              <NumInput value={downPayment} onChange={(e) => setDownPayment(e.target.value)} placeholder="0" className="!text-lg !font-bold !bg-white" />
+            </Field>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1.5">
+                <Chip active={down === 0} onClick={() => setDownPayment("")}>0 (Hammasi nasiya)</Chip>
+                {[25, 50].map((p) => (
                   <Chip key={p} active={down === Math.round((net * p) / 100)} onClick={() => setDownPayment(String(Math.round((net * p) / 100)))}>
                     {p}%
                   </Chip>
                 ))}
               </div>
-              <div className="flex gap-2">
-                <Chip active={downMethod === "CASH"} onClick={() => setDownMethod("CASH")}>
-                  Naqd
-                </Chip>
-                <Chip active={downMethod === "CARD"} onClick={() => setDownMethod("CARD")}>
-                  Karta
-                </Chip>
-              </div>
+              {down > 0 && (
+                <div className="flex gap-1.5">
+                  <Chip active={downMethod === "CASH"} onClick={() => setDownMethod("CASH")}>Naqd</Chip>
+                  <Chip active={downMethod === "CARD"} onClick={() => setDownMethod("CARD")}>Karta</Chip>
+                </div>
+              )}
             </div>
-          )}
+          </div>
           {!customer && (
             <div className="grid sm:grid-cols-2 gap-3">
               <Field label="Mijoz ismi">

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Lock, Phone, Server, ArrowRight } from "lucide-react";
+import { Lock, Phone, ArrowRight } from "lucide-react";
 import { getApiBase } from "../lib/api";
 import { getSavedUser, loginMobile, type AuthUser } from "../lib/sync";
 import { useGsapStagger } from "../lib/motion";
@@ -11,16 +11,17 @@ export default function LoginScreen({ expired, onLoggedIn }: {
   const [phone, setPhone] = useState(() => getSavedUser()?.phone ?? "+998");
   const [password, setPassword] = useState("");
   const [serverUrl, setServerUrl] = useState(getApiBase());
-  const [showServer, setShowServer] = useState(false);
+  const [logoTaps, setLogoTaps] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const showServer = logoTaps >= 5;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
     setError("");
     try {
-      const user = await loginMobile(phone, password, serverUrl);
+      const user = await loginMobile(phone, password, showServer ? serverUrl : undefined);
       onLoggedIn(user);
     } catch (err) {
       setError((err as Error).message);
@@ -32,7 +33,12 @@ export default function LoginScreen({ expired, onLoggedIn }: {
   return (
     <div ref={ref} className="hero !rounded-none min-h-dvh flex flex-col items-center justify-center px-5 py-10">
       <div className="gsap-item mb-8 text-center">
-        <img src="/icons/icon-192.png" alt="" className="w-20 h-20 mx-auto rounded-3xl shadow-lift mb-4" />
+        <img
+          src="/icons/icon-192.png"
+          alt=""
+          onClick={() => setLogoTaps((n) => n + 1)}
+          className="w-20 h-20 mx-auto rounded-3xl shadow-lift mb-4 cursor-pointer select-none"
+        />
         <h1 className="text-3xl font-bold tracking-tight">MebelPOS</h1>
         <p className="text-sm text-brand-100 mt-1.5">
           Savdo, ombor va nasiya bitta ilovada
@@ -60,7 +66,7 @@ export default function LoginScreen({ expired, onLoggedIn }: {
               required
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
-              className="w-full pl-10 pr-4 py-3 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-full pl-10 pr-4 py-3 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-500"
               placeholder="+998901112233"
             />
           </div>
@@ -75,35 +81,29 @@ export default function LoginScreen({ expired, onLoggedIn }: {
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full pl-10 pr-4 py-3 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-full pl-10 pr-4 py-3 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-500"
               placeholder="••••••"
             />
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowServer(!showServer)}
-          className="text-xs text-blue-600 font-medium flex items-center gap-1"
-        >
-          <Server className="w-3.5 h-3.5" />
-          {showServer ? "Server manzilini yashirish" : "Server manzilini sozlash"}
-        </button>
-
         {showServer && (
-          <input
-            type="text"
-            value={serverUrl}
-            onChange={(e) => setServerUrl(e.target.value)}
-            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono"
-            placeholder="api.domeningiz.uz yoki http://172.20.10.6:8000/api/v1"
-          />
+          <div>
+            <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wide">Server manzili (Admin)</label>
+            <input
+              type="text"
+              value={serverUrl}
+              onChange={(e) => setServerUrl(e.target.value)}
+              className="w-full mt-1 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono"
+              placeholder="api.domeningiz.uz"
+            />
+          </div>
         )}
 
         <button
           type="submit"
           disabled={loading}
-          className="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white font-semibold text-sm flex items-center justify-center gap-2 transition disabled:opacity-60"
+          className="w-full py-3.5 rounded-2xl bg-brand-600 hover:bg-brand-700 active:scale-[0.98] text-white font-semibold text-sm flex items-center justify-center gap-2 transition disabled:opacity-60 shadow-sm"
         >
           {loading ? "Kirilmoqda..." : "Ilovaga kirish"}
           <ArrowRight className="w-4 h-4" />
@@ -116,7 +116,7 @@ export default function LoginScreen({ expired, onLoggedIn }: {
               setPhone("+998901112233");
               setPassword("owner123");
             }}
-            className="hover:text-blue-600 underline"
+            className="hover:text-brand-700 underline"
           >
             Do&apos;kon egasi (demo)
           </button>
@@ -126,7 +126,7 @@ export default function LoginScreen({ expired, onLoggedIn }: {
               setPhone("+998901112244");
               setPassword("emp123");
             }}
-            className="hover:text-blue-600 underline"
+            className="hover:text-brand-700 underline"
           >
             Xodim (demo)
           </button>
