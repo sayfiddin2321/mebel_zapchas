@@ -1,3 +1,5 @@
+export const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "";
+
 export function getApiBase(): string {
   if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
   if (typeof window !== "undefined" && window.location.hostname) {
@@ -48,7 +50,7 @@ export async function apiFetch<T = unknown>(
 
   if (res.status === 401 && typeof window !== "undefined") {
     clearAuthSession();
-    window.location.href = "/login";
+    window.location.href = `${BASE_PATH}/login`;
     throw new Error("Avtorizatsiya muddati tugadi.");
   }
 

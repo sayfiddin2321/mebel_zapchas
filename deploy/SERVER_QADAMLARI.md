@@ -7,11 +7,14 @@ Ushbu qo'llanma orqali loyihangizni **Ubuntu VPS serverga** to'liq xavfsiz, **HT
 ## 1-qadam: VPS va Domen tayyorlash
 
 - **Tavsiya etilgan VPS:** Ubuntu 22.04 yoki 24.04 LTS · **2 vCPU · 4 GB RAM · 60–80 GB NVMe SSD** (1–50 ta do'kon uchun yetadi; 100+ do'konda 4 vCPU / 8 GB RAM).
-- **Domen DNS sozlamalari (A-yozuvlari):** Domeningiz panelida barcha 4 ta yozuvni VPS serveringiz IP manziliga yo'naltiring:
+- **Domen DNS sozlamalari (faqat BITTA A-yozuv, subdomen shart emas!):**
   - `@` (`sizningdomeningiz.uz`) → `VPS_IP`
-  - `api` (`api.sizningdomeningiz.uz`) → `VPS_IP`
-  - `admin` (`admin.sizningdomeningiz.uz`) → `VPS_IP`
-  - `app` (`app.sizningdomeningiz.uz`) → `VPS_IP`
+
+Barcha bo'limlar bitta domenning o'zida ochiladi:
+- `https://sizningdomeningiz.uz` — Do'kon Web/Mobil ilovasi
+- `https://sizningdomeningiz.uz/admin` — Super Admin paneli
+- `https://sizningdomeningiz.uz/api/v1` — Backend API (APK to'g'ridan-to'g'ri shu yerga ulanadi)
+- `https://sizningdomeningiz.uz/apk` — Mijozlar uchun to'g'ridan-to'g'ri APK yuklab olish havolasi
 
 ---
 
@@ -78,5 +81,5 @@ sudo bash /opt/mebelpos/deploy/scripts/restore_db.sh /var/backups/mebelpos/mebel
 
 1. Kompyuteringizda 1 marta [imzo_kaliti.ps1](file:///c:/Users/User/Desktop/mebel_zapchast/deploy/imzo_kaliti.ps1) ni ishga tushirib `.jks` imzo kalitini yarating.
 2. **MUHIM:** Ushbu `.jks` fayl va parollarini kamida 2 ta xavfsiz joyda (fleshka + bulut) saqlang — keyingi APK yangilanishlari telefonlardagi offline bazani o'chirmasdan ustidan o'rnatilishi uchun shu kalit shart!
-3. GitHub Actions orqali `app-release.apk` ni yig'ib, `https://admin.sizningdomeningiz.uz` → **APK versiyalar** bo'limiga yuklang.
-4. Do'kon egalariga faqat bitta havola berasiz: `https://sizningdomeningiz.uz/apk` — Play Market'siz to'g'ridan-to'g'ri yuklab o'rnatishadi!
+3. GitHub Actions → **`Android APK yig'ish`** orqali `domain: sizningdomeningiz.uz` deb yig'ib, `https://sizningdomeningiz.uz/admin` → **APK versiyalar** bo'limiga yuklang.
+4. Do'kon egalariga faqat bitta havola berasiz: `https://sizningdomeningiz.uz/apk` — Play Market'siz to'g'ridan-to'g'ri yuklab o'rnatishadi va istalgan 4G/5G/Wi-Fi yoki offline rejimda ishlayveradi!

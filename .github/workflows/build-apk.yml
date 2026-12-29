@@ -41,7 +41,7 @@ jobs:
       - name: Server ishlayotganini tekshirish
         run: |
           [[ "$DOMAIN" =~ ^[a-z0-9.-]+\.[a-z]{2,}$ && "$VERSION_NAME" =~ ^[0-9][0-9a-zA-Z.-]*$ ]] || { echo "::error::Domen yoki versiya noto'g'ri yozilgan."; exit 1; }
-          curl -fsS -m 30 "https://api.$DOMAIN/api/health/" || { echo "::error::https://api.$DOMAIN javob bermadi. Avval serverni o'rnating."; exit 1; }
+          curl -fsS -m 30 "https://$DOMAIN/api/health/" || { echo "::error::https://$DOMAIN javob bermadi. Avval serverni o'rnating."; exit 1; }
 
       - uses: actions/setup-node@v4
         with:
@@ -54,7 +54,7 @@ jobs:
       - name: Veb qismini yig'ish
         run: |
           npm ci
-          VITE_API_URL="https://api.$DOMAIN/api/v1" VITE_APP_VERSION_CODE="$VERSION_CODE" VITE_APP_VERSION_NAME="$VERSION_NAME" npm run build
+          VITE_API_URL="https://$DOMAIN/api/v1" VITE_APP_VERSION_CODE="$VERSION_CODE" VITE_APP_VERSION_NAME="$VERSION_NAME" npm run build
 
       - name: Android loyihasini tayyorlash
         run: |

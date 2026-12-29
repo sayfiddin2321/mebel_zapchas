@@ -15,11 +15,9 @@ DOMAIN="$(echo "$DOMAIN" | tr 'A-Z' 'a-z' | sed -E 's#^https?://##; s#/.*##; s#^
 if [ -z "${SKIP_DNS:-}" ]; then
   say "Domen shu serverga ulanganini tekshirish"
   IP="$(curl -4fsS -m 15 https://api.ipify.org)" || die "Internet yo'q."
-  for h in "$DOMAIN" "api.$DOMAIN" "admin.$DOMAIN" "app.$DOMAIN"; do
-    got="$(getent ahostsv4 "$h" | awk 'NR==1{print $1}' || true)"
-    [ "$got" = "$IP" ] || die "$h -> ${got:-topilmadi}, kerak: $IP. Domen sozlamasida A yozuvlarini ($IP) qo'shing, 10-60 daqiqa kutib qayta ishga tushiring."
-    echo "  $h -> $got"
-  done
+  got="$(getent ahostsv4 "$DOMAIN" | awk 'NR==1{print $1}' || true)"
+  [ "$got" = "$IP" ] || die "$DOMAIN -> ${got:-topilmadi}, kerak: $IP. Domen sozlamasida bitta @ A-yozuvini ($IP) qo'shing, 5-15 daqiqa kutib qayta ishga tushiring."
+  echo "  $DOMAIN -> $got"
 fi
 
 if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
@@ -75,8 +73,9 @@ fi
 
 say "TAYYOR"
 cat <<T
-  Super admin (siz):        https://admin.$DOMAIN
-  Kompyuter va iPhone:      https://app.$DOMAIN
-  APK havolasi (mijozga):   https://$DOMAIN/apk   (APK ni superadmin > APK versiyalar bo'limiga yuklagach ishlaydi)
+  Do'kon Web/Mobil ilova:   https://$DOMAIN
+  Super admin (siz):        https://$DOMAIN/admin
+  API manzili:              https://$DOMAIN/api/v1
+  APK havolasi (mijozga):   https://$DOMAIN/apk   (APK ni /admin > APK versiyalar bo'limiga yuklagach ishlaydi)
   Yangilash:                sudo bash $PWD/yangilash.sh
 T
