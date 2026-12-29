@@ -15,6 +15,7 @@ jobs:
   test-apk:
     runs-on: ubuntu-latest
     env:
+      MEBELPOS_ALLOW_HTTP: "1"
       VERSION_CODE: ${{ github.run_number }}
       KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}

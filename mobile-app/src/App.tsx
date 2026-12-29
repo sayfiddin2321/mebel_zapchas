@@ -28,6 +28,7 @@ export type Page = "sales" | "quotes" | "stock_in" | "shift" | "cash" | "custome
 /** Telefon ko'rinishi oynasi ichidamizmi */
 const IN_PREVIEW = window.self !== window.top;
 const SYNC_INTERVAL_MS = 60_000;
+const FAST_RETRY_MS = 15_000;
 
 interface Release {
   version_name: string;
@@ -94,13 +95,13 @@ function Shell({ setPreview }: { setPreview: (on: boolean) => void }) {
 
   const triggerSync = useCallback(
     async ({ full = false, manual = false } = {}) => {
-      if (!navigator.onLine) {
-        if (manual) toast("Internet yo'q. Ma'lumotlar telefonda saqlangan.", true);
+      if (!manual && !navigator.onLine) {
         return refreshCounts();
       }
       setSyncing(true);
       try {
-        const { changed } = await syncWithServer(full);
+        const { changed } = await syncWithServer(full, manual);
+        setIsOnline(true);
         if (changed) setRefreshTick((t) => t + 1);
         if (isSessionActive()) setUser((prev) => {
           const fresh = getSavedUser();
@@ -109,6 +110,7 @@ function Shell({ setPreview }: { setPreview: (on: boolean) => void }) {
         if (manual) toast("Sinxronlandi");
       } catch (err) {
         // Offline ishlash davom etadi; fon sinxroni xatosi foydalanuvchini bezovta qilmaydi
+        if (!navigator.onLine) setIsOnline(false);
         if (manual) toastError(err);
       } finally {
         await refreshCounts();
@@ -128,11 +130,32 @@ function Shell({ setPreview }: { setPreview: (on: boolean) => void }) {
     const tick = () => document.visibilityState === "visible" && void triggerSync();
     const timer = window.setInterval(tick, SYNC_INTERVAL_MS);
     document.addEventListener("visibilitychange", tick);
+    window.addEventListener("focus", tick);
+    let removeStateListener: (() => void) | undefined;
+    if (Capacitor.isNativePlatform()) {
+      void import("@capacitor/app").then(async ({ App: Native }) => {
+        const handle = await Native.addListener("appStateChange", ({ isActive }) => {
+          if (isActive) void triggerSync();
+        });
+        removeStateListener = () => void handle.remove();
+      });
+    }
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", tick);
+      window.removeEventListener("focus", tick);
+      removeStateListener?.();
     };
   }, [userId, triggerSync]);
+
+  // Navbatda yuborilmagan amallar bor paytda internet qaytishi bilan har 15 soniyada avtomatik yuborishga urinadi
+  useEffect(() => {
+    if (!userId || counts.pending === 0) return;
+    const fastTimer = window.setInterval(() => {
+      if (navigator.onLine) void triggerSync();
+    }, FAST_RETRY_MS);
+    return () => window.clearInterval(fastTimer);
+  }, [userId, counts.pending, triggerSync]);
 
   useEffect(() => {
     const onOnline = () => {

@@ -26,17 +26,20 @@ const CASH_SOURCES: Record<string, string> = {
 };
 
 interface CashTx {
-  id: number;
+  id: number | string;
   direction: "IN" | "OUT";
   source: string;
   payment_method: "CASH" | "CARD";
-  amount: string;
+  amount: string | number;
   note: string;
   occurred_at: string;
   created_by_name?: string;
+  offline?: boolean;
 }
 
-/** Xarajatlar, qo'lda pul qo'shish/olish va to'liq kassa harakatlari jurnali */
+const CASH_BAL_CACHE = "mebelpos_cash_balance";
+
+/** Xarajatlar, qo'lda pul qo'shish/olish va to'liq kassa harakatlari jurnali (online + offline) */
 export function CashScreen({ user, onBack, onDataChanged, refreshTick }: PageProps) {
   const [mode, setMode] = useState<"EXPENSE" | "IN" | "OUT">("EXPENSE");
   const [listTab, setListTab] = useState<"ledger" | "expenses">("ledger");
@@ -48,12 +51,98 @@ export function CashScreen({ user, onBack, onDataChanged, refreshTick }: PagePro
   const [rows, setRows] = useState<LocalExpense[]>([]);
   const [editingExp, setEditingExp] = useState<LocalExpense | null>(null);
   const [ledger, setLedger] = useState<CashTx[]>([]);
-  const [balance, setBalance] = useState<{ cash_balance: number; card_balance: number; total_balance?: number } | null>(null);
+  const [pendingTx, setPendingTx] = useState<CashTx[]>([]);
+  const [pendingDelta, setPendingDelta] = useState({ cash: 0, card: 0 });
+  const [balance, setBalance] = useState<{ cash_balance: number; card_balance: number; total_balance?: number } | null>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(CASH_BAL_CACHE) || "null");
+    } catch {
+      return null;
+    }
+  });
   const { busy, run } = useBusy();
 
   useEffect(() => {
     db.expenses.orderBy("occurred_at").reverse().limit(100).toArray().then(setRows);
-    api<{ cash_balance: number; card_balance: number; total_balance?: number }>("/sales/cashbox/balance/").then(setBalance).catch(() => setBalance(null));
+    db.sync_queue
+      .where("status")
+      .equals("PENDING")
+      .toArray()
+      .then((ops) => {
+        let cash = 0;
+        let card = 0;
+        const offlineRows: CashTx[] = [];
+        for (const op of ops) {
+          const p = op.payload as Record<string, unknown>;
+          const pm = p.payment_method === "CARD" ? "CARD" : "CASH";
+          if (op.op_type === "cashbox_manual_create") {
+            const amt = Number(p.amount || 0);
+            const dir = p.direction === "IN" ? "IN" : "OUT";
+            const sign = dir === "IN" ? 1 : -1;
+            if (pm === "CARD") card += sign * amt;
+            else cash += sign * amt;
+            offlineRows.push({
+              id: `off-${op.client_uuid}`,
+              direction: dir,
+              source: "MANUAL",
+              payment_method: pm,
+              amount: amt,
+              note: String(p.note || ""),
+              occurred_at: String(p.occurred_at || op.created_at),
+              offline: true,
+            });
+          } else if (op.op_type === "expense_create") {
+            const amt = Number(p.amount || 0);
+            if (pm === "CARD") card -= amt;
+            else cash -= amt;
+            offlineRows.push({
+              id: `off-${op.client_uuid}`,
+              direction: "OUT",
+              source: "EXPENSE",
+              payment_method: pm,
+              amount: amt,
+              note: `${EXPENSES[String(p.category || "OTHER")] ?? ""}${p.note ? `: ${p.note}` : ""}`,
+              occurred_at: String(p.occurred_at || op.created_at),
+              offline: true,
+            });
+          } else if (op.op_type === "debt_payment_create") {
+            const amt = Number(p.amount || 0);
+            if (pm === "CARD") card += amt;
+            else cash += amt;
+            offlineRows.push({
+              id: `off-${op.client_uuid}`,
+              direction: "IN",
+              source: "DEBT_PAYMENT",
+              payment_method: pm,
+              amount: amt,
+              note: String(p.note || "Nasiya to'lovi"),
+              occurred_at: String(p.paid_at || op.created_at),
+              offline: true,
+            });
+          } else if (op.op_type === "sale_create") {
+            const pays = (p.payments as Array<{ method?: string; amount?: number }>) || [];
+            for (const pay of pays) {
+              const amt = Number(pay.amount || 0);
+              if (pay.method === "CARD") card += amt;
+              else cash += amt;
+            }
+          } else if (op.op_type === "stock_in_create" && p.paid_amount != null) {
+            const amt = Number(p.paid_amount || 0);
+            if (amt > 0) {
+              if (pm === "CARD") card -= amt;
+              else cash -= amt;
+            }
+          }
+        }
+        setPendingTx(offlineRows.reverse());
+        setPendingDelta({ cash: round2(cash), card: round2(card) });
+      });
+    api<{ cash_balance: number; card_balance: number; total_balance?: number }>("/sales/cashbox/balance/")
+      .then((b) => {
+        setBalance(b);
+        localStorage.setItem(CASH_BAL_CACHE, JSON.stringify(b));
+      })
+      .catch(() => undefined);
     api<Page<CashTx>>("/sales/cashbox/?page_size=100").then((r) => setLedger(r.results || [])).catch(() => undefined);
   }, [refreshTick]);
 
@@ -94,8 +183,11 @@ export function CashScreen({ user, onBack, onDataChanged, refreshTick }: PagePro
       toast("Kassa hisoboti Excelga yuklandi");
     });
 
-  const totalBal = balance ? (balance.total_balance ?? balance.cash_balance + balance.card_balance) : 0;
-  const shownLedger = ledger.filter((t) => dirFilter === "ALL" || t.direction === dirFilter);
+  const effCash = round2((balance?.cash_balance ?? 0) + pendingDelta.cash);
+  const effCard = round2((balance?.card_balance ?? 0) + pendingDelta.card);
+  const totalBal = round2(effCash + effCard);
+  const mergedLedger = [...pendingTx, ...ledger];
+  const shownLedger = mergedLedger.filter((t) => dirFilter === "ALL" || t.direction === dirFilter);
 
   return (
     <div className="p-4 pt-1 pb-32 space-y-3 lg:max-w-3xl">
@@ -106,11 +198,11 @@ export function CashScreen({ user, onBack, onDataChanged, refreshTick }: PagePro
           </Btn>
         )}
       </ScreenHeader>
-      {balance && (
+      {(balance || pendingTx.length > 0) && (
         <div className="grid grid-cols-3 gap-2.5">
           <Stat label="Jami kassa" value={formatUZS(totalBal)} tone="text-brand-800" />
-          <Stat label="Naqd kassa" value={formatUZS(balance.cash_balance)} tone="text-emerald-700" />
-          <Stat label="Karta / Hisob" value={formatUZS(balance.card_balance)} tone="text-sky-700" />
+          <Stat label="Naqd kassa" value={formatUZS(effCash)} tone="text-emerald-700" />
+          <Stat label="Karta / Hisob" value={formatUZS(effCard)} tone="text-sky-700" />
         </div>
       )}
       <div className={`${cardCls} space-y-3`}>
@@ -147,7 +239,7 @@ export function CashScreen({ user, onBack, onDataChanged, refreshTick }: PagePro
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <div className="flex gap-2">
           <Chip active={listTab === "ledger"} onClick={() => setListTab("ledger")}>
-            Barcha pul harakatlari ({ledger.length})
+            Barcha pul harakatlari ({mergedLedger.length})
           </Chip>
           <Chip active={listTab === "expenses"} onClick={() => setListTab("expenses")}>
             Xarajatlar ({rows.length})
@@ -183,6 +275,11 @@ export function CashScreen({ user, onBack, onDataChanged, refreshTick }: PagePro
                     <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-[10px] font-semibold text-slate-600">
                       {t.payment_method === "CARD" ? "Karta" : "Naqd"}
                     </span>
+                    {t.offline && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-[10px] font-semibold text-amber-800">
+                        Offline
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs text-slate-500 truncate mt-0.5">
                     {localDateTime(t.occurred_at)}{t.note && ` · ${t.note}`}

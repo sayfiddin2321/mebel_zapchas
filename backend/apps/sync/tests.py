@@ -325,3 +325,141 @@ class MebelPOSFullFlowTests(TestCase):
         client = APIClient()
         r_login = client.post("/api/v1/auth/login/", {"phone": "+998915556677", "password": "owner123"}, format="json")
         self.assertEqual(r_login.status_code, 403)
+
+    def test_full_offline_day_reconnect_and_idempotency(self):
+        """Internet yo'q paytda qilingan 12 ta ketma-ket amal internet yonganda 100% joyiga tushishini isbotlaydi."""
+        c1 = self._auth_client("+998901112233", "owner123")
+        cat_uuid = str(uuid.uuid4())
+        prod_uuid = str(uuid.uuid4())
+        sup_uuid = str(uuid.uuid4())
+        cust_uuid = str(uuid.uuid4())
+        sale_uuid = str(uuid.uuid4())
+        debt_uuid = str(uuid.uuid4())
+        pay_uuid = str(uuid.uuid4())
+        stock_in_uuid = str(uuid.uuid4())
+        exp_uuid = str(uuid.uuid4())
+        cash_in_uuid = str(uuid.uuid4())
+        quote_uuid = str(uuid.uuid4())
+        shift_uuid = str(uuid.uuid4())
+        due = str(timezone.localdate() + timedelta(days=5))
+
+        offline_batch = {
+            "device_id": "offline-phone-1",
+            "operations": [
+                {"client_uuid": cat_uuid, "type": "category_upsert", "payload": {"name": "Offline Kategoriya"}},
+                {
+                    "client_uuid": prod_uuid,
+                    "type": "product_upsert",
+                    "payload": {
+                        "name": "Offline Petlya",
+                        "barcode": "999888777",
+                        "category_uuid": cat_uuid,
+                        "base_unit_id": self.unit_dona.id,
+                        "cost_price": "10000",
+                        "sell_price": "15000",
+                        "initial_stock_qty": "10",
+                        "warehouse_location": "Z-01",
+                    },
+                },
+                {
+                    "client_uuid": prod_uuid,
+                    "type": "product_upsert",
+                    "payload": {"name": "Offline Petlya Pro", "sell_price": "20000", "warehouse_location": "Z-02"},
+                },
+                {"client_uuid": sup_uuid, "type": "supplier_upsert", "payload": {"name": "Offline Taminotchi", "phone": "+998907778899"}},
+                {
+                    "client_uuid": stock_in_uuid,
+                    "type": "stock_in_create",
+                    "payload": {
+                        "supplier_uuid": sup_uuid,
+                        "paid_amount": "100000",
+                        "payment_method": "CASH",
+                        "note": "Offline kirim",
+                        "items": [{"product_uuid": prod_uuid, "quantity": "20", "unit_cost": "10000"}],
+                    },
+                },
+                {
+                    "client_uuid": cust_uuid,
+                    "type": "customer_upsert",
+                    "payload": {"full_name": "Offline Usta", "phone": "+998934445566", "address": "Chilonzor"},
+                },
+                {"client_uuid": shift_uuid, "type": "shift_open", "payload": {"opening_cash": "500000"}},
+                {
+                    "client_uuid": sale_uuid,
+                    "type": "sale_create",
+                    "payload": {
+                        "payment_type": "MIXED",
+                        "payments": [{"method": "CASH", "amount": "40000"}],
+                        "paid_amount": "40000",
+                        "customer_uuid": cust_uuid,
+                        "customer_name": "Offline Usta",
+                        "customer_phone": "+998934445566",
+                        "customer_address": "Chilonzor",
+                        "due_date": due,
+                        "debt_client_uuid": debt_uuid,
+                        "items": [{"product_uuid": prod_uuid, "quantity": "5", "unit_price": "20000"}],
+                    },
+                },
+                {
+                    "client_uuid": pay_uuid,
+                    "type": "debt_payment_create",
+                    "payload": {"debt_uuid": debt_uuid, "amount": "25000", "payment_method": "CASH", "note": "Qisman tolov"},
+                },
+                {
+                    "client_uuid": exp_uuid,
+                    "type": "expense_create",
+                    "payload": {"category": "TRANSPORT", "amount": "15000", "payment_method": "CASH", "note": "Dostavka"},
+                },
+                {
+                    "client_uuid": cash_in_uuid,
+                    "type": "cashbox_manual_create",
+                    "payload": {"direction": "IN", "amount": "200000", "payment_method": "CASH", "note": "Kassa toldirish"},
+                },
+                {
+                    "client_uuid": quote_uuid,
+                    "type": "quote_create",
+                    "payload": {
+                        "is_reserved": True,
+                        "customer_uuid": cust_uuid,
+                        "customer_name": "Offline Usta",
+                        "customer_phone": "+998934445566",
+                        "valid_until": due,
+                        "items": [{"product_uuid": prod_uuid, "quantity": "3", "unit_price": "20000"}],
+                    },
+                },
+            ],
+        }
+
+        # 1) Internet qaytdi -> barcha 12 ta amal 0 xato bilan qo'llandi
+        r1 = c1.post("/api/v1/sync/push/", offline_batch, format="json")
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual((r1.data["applied"], r1.data["failed"]), (12, 0), r1.data)
+
+        # 2) Xuddi shu paket internet uzilishi sabab 2-marta kelsa ham hech narsa 2 barobar bo'lmaydi!
+        r2 = c1.post("/api/v1/sync/push/", offline_batch, format="json")
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.data["failed"], 0)
+
+        # Aniq qoldiq: 10 (initial) + 20 (stock_in) - 5 (sale) - 3 (bron) = 22 dona
+        prod = Product.objects.get(shop=self.shop1, client_uuid=prod_uuid)
+        self.assertEqual((prod.name, prod.sell_price, prod.stock_qty), ("Offline Petlya Pro", Decimal("20000.00"), Decimal("22")))
+
+        # Ta'minotchi qarzi: 20*10000 = 200000 - 100000 (paid) = 100000
+        from apps.inventory.models import Supplier
+        sup = Supplier.objects.get(shop=self.shop1, client_uuid=sup_uuid)
+        self.assertEqual(sup.balance, Decimal("100000.00"))
+
+        # Nasiya qarzi: 5*20000 = 100000 - 40000 (initial) - 25000 (offline pay) = 35000 + 5 SMS rejalangan!
+        debt = Debt.objects.get(shop=self.shop1, client_uuid=debt_uuid)
+        self.assertEqual(debt.remaining_amount, Decimal("35000.00"))
+        self.assertEqual(ScheduledSMS.objects.filter(debt=debt).count(), 5)
+
+        # Kassa balansi: -100000 (kirim) + 40000 (savdo) + 25000 (nasiya) - 15000 (xarajat) + 200000 (manual in) = +150000
+        bal = c1.get("/api/v1/sales/cashbox/balance/").data
+        self.assertEqual(bal["cash_balance"], 150000.0)
+
+        # Pull hamma o'zgarishlarni telefonga qaytaradi
+        pull = c1.get("/api/v1/sync/pull/?since_version=0").data
+        self.assertTrue(any(p["client_uuid"] == prod_uuid and float(p["stock_qty"]) == 22.0 for p in pull["products"]))
+        self.assertTrue(any(d["client_uuid"] == debt_uuid and float(d["remaining_amount"]) == 35000.0 for d in pull["debts"]))
+        self.assertTrue(any(q["client_uuid"] == quote_uuid for q in pull["quotes"]))

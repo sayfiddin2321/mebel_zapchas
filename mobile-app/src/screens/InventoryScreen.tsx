@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownToLine, FileDown, FileUp, MapPin, PackagePlus, Pencil, ScanLine, Trash2 } from "lucide-react";
-import { db, enqueueOp, makeUuid, type LocalCategory, type LocalProduct, type LocalSupplier, type LocalUnit } from "../lib/db";
+import { db, enqueueOp, enqueueUpsert, makeUuid, type LocalCategory, type LocalProduct, type LocalSupplier, type LocalUnit } from "../lib/db";
 import { api, apiRaw } from "../lib/api";
 import { can, getShopMeta, type AuthUser } from "../lib/sync";
 import { saveBlob } from "../lib/files";
@@ -269,14 +269,30 @@ function ProductSheet({ product, units, categories, canCost, onClose, onDone }: 
           };
 
       if (product) {
-        if (!product.id) throw new Error("Mahsulot hali sinxronlanmagan. Internetga ulaning.");
-        await api(`/inventory/products/${product.id}/`, "PATCH", {
-          name,
-          barcode: form.barcode.trim(),
-          warehouse_location: form.warehouse_location.trim(),
-          category: form.category ? Number(form.category) : null,
-          min_stock: parseNum(form.min_stock),
-          ...currencyFields,
+        const cleanBarcode = form.barcode.trim();
+        if (cleanBarcode && cleanBarcode !== product.barcode) {
+          const clash = await db.products.where("barcode").equals(cleanBarcode).filter((p) => p.client_uuid !== product.client_uuid).count();
+          if (clash) throw new Error("Bu shtrix-kod boshqa mahsulotda bor");
+        }
+        const catId = form.category ? Number(form.category) : null;
+        await db.transaction("rw", [db.products, db.sync_queue], async () => {
+          await db.products.update(product.client_uuid, {
+            name,
+            barcode: cleanBarcode,
+            warehouse_location: form.warehouse_location.trim(),
+            category_id: catId,
+            min_stock: parseNum(form.min_stock),
+            ...currencyFields,
+            updated_at: new Date().toISOString(),
+          });
+          await enqueueUpsert(product.client_uuid, "product_upsert", {
+            name,
+            barcode: cleanBarcode,
+            category_id: catId,
+            min_stock: parseNum(form.min_stock),
+            warehouse_location: form.warehouse_location.trim(),
+            ...currencyFields,
+          });
         });
       } else {
         const unit = units.find((u) => u.short_name === form.unit);
@@ -548,9 +564,10 @@ function StockInSheet({ initial, products, canPay, onClose, onDone }: { initial:
         if (!supplier) throw new Error("Nasiyaga kirim qilish uchun ta'minotchini tanlang");
         if (paidNum < 0 || paidNum > total) throw new Error("To'langan summa 0 dan jami summagacha bo'lsin");
       }
+      const chosenSupplier = suppliers.find((s) => s.client_uuid === supplier) || null;
       const stock: Record<string, number> = {};
       for (const l of lines) stock[l.uuid] = round3((stock[l.uuid] || 0) + l.qtyNum * l.multiplier);
-      await db.transaction("rw", [db.products, db.sync_queue], async () => {
+      await db.transaction("rw", [db.products, db.suppliers, db.sync_queue], async () => {
         for (const l of lines) {
           const current = await db.products.get(l.uuid);
           if (!current) continue;
@@ -560,11 +577,16 @@ function StockInSheet({ initial, products, canPay, onClose, onDone }: { initial:
             ...(current.cost_price !== null ? { cost_price: round2(uzsUnitCost / l.multiplier) } : {}),
           });
         }
+        if (chosenSupplier && payMode === "NASIYA" && debtNum > 0) {
+          const curSup = await db.suppliers.get(chosenSupplier.client_uuid);
+          if (curSup) await db.suppliers.update(chosenSupplier.client_uuid, { balance: round2(curSup.balance + debtNum) });
+        }
         await enqueueOp(
           makeUuid(),
           "stock_in_create",
           {
-            supplier_id: supplier ? Number(supplier) : null,
+            supplier_id: chosenSupplier?.id ?? null,
+            supplier_uuid: chosenSupplier?.client_uuid ?? null,
             paid_amount: payMode === "NONE" ? null : paidNum,
             payment_method: method,
             note: (note.trim() || "Kirim") + (isUsd ? ` (kurs: ${usdRate})` : ""),
@@ -603,7 +625,7 @@ function StockInSheet({ initial, products, canPay, onClose, onDone }: { initial:
         <select value={supplier} onChange={(e) => setSupplier(e.target.value)} className={inputCls}>
           <option value="">Tanlanmagan</option>
           {suppliers.map((s) => (
-            <option key={s.id} value={s.id}>
+            <option key={s.client_uuid} value={s.client_uuid}>
               {s.name}{s.balance > 0 ? ` (qarzimiz: ${formatUZS(s.balance)})` : ""}
             </option>
           ))}

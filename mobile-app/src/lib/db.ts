@@ -15,7 +15,7 @@ export interface LocalCategory {
 
 export interface LocalSupplier {
   client_uuid: string;
-  id: number;
+  id?: number;
   name: string;
   phone: string;
   company: string;
@@ -286,6 +286,26 @@ export async function enqueueOp(
     created_at: new Date().toISOString(),
     ...effect,
   });
+}
+
+/** Tahrirlash (upsert) uchun: navbatda shu UUID allaqachon bo'lsa yangilaydi, takroriy xato bermaydi. */
+export async function enqueueUpsert(
+  client_uuid: string,
+  op_type: string,
+  payload: Record<string, unknown>
+) {
+  const existing = await db.sync_queue.where("client_uuid").equals(client_uuid).first();
+  if (existing?.id) {
+    await db.sync_queue.update(existing.id, {
+      op_type,
+      payload: { ...existing.payload, ...payload },
+      status: "PENDING",
+      attempts: 0,
+      error_text: undefined,
+    });
+  } else {
+    await enqueueOp(client_uuid, op_type, payload);
+  }
 }
 
 export async function clearOfflineDb() {

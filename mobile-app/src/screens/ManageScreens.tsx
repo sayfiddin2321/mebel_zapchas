@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { FileDown, FileSpreadsheet, Undo2 } from "lucide-react";
 import { useItemLines } from "../components/ItemLines";
-import { db, makeUuid, type LocalCustomer, type LocalProduct, type LocalSupplier } from "../lib/db";
+import { db, enqueueUpsert, makeUuid, type LocalCustomer, type LocalProduct, type LocalSupplier } from "../lib/db";
 import { api, apiRaw, getApiBase, normalizeApiBase, setApiBase, type Page } from "../lib/api";
 import { can, type AuthUser, type Permission } from "../lib/sync";
 import { saveBlob } from "../lib/files";
-import { addDays, formatUZS, localDate, localDateTime, localTime, matchesSearch, parseNum } from "../lib/util";
+import { addDays, formatUZS, localDate, localDateTime, localTime, matchesSearch, normalizePhone, parseNum } from "../lib/util";
 import { ask, Avatar, Btn, cardCls, Chip, confirmAsk, Empty, Field, inputCls, NumInput, ScreenHeader, SearchBox, Sheet, toast, toastError, useBusy, useLimited } from "../components/ui";
 import { Stat, type PageProps } from "./CashScreens";
 
@@ -46,11 +46,29 @@ function CustomerSheet({ user, customer, onClose, onDone }: { user: AuthUser; cu
   const { busy, run } = useBusy();
   const terms = can(user, "can_give_discount");
   const save = () => run(async () => {
-    const body: Record<string, unknown> = { full_name: form.full_name.trim(), phone: form.phone, address: form.address };
-    if (terms) Object.assign(body, { price_type: form.price_type, credit_limit: parseNum(form.credit_limit) });
-    if (customer) await api(`/sales/customers/${customer.id}/`, "PATCH", body);
-    else await api("/sales/customers/", "POST", body);
-    toast("Mijoz saqlandi");
+    const cleanPhone = normalizePhone(form.phone);
+    if (!cleanPhone) throw new Error("Telefon raqamini to'liq kiriting (+998...)");
+    const uuid = customer?.client_uuid ?? makeUuid();
+    const payload: Record<string, unknown> = {
+      full_name: form.full_name.trim(),
+      phone: cleanPhone,
+      address: form.address.trim(),
+      ...(terms ? { price_type: form.price_type, credit_limit: parseNum(form.credit_limit) } : {}),
+    };
+    await db.transaction("rw", [db.customers, db.sync_queue], async () => {
+      await db.customers.put({
+        client_uuid: uuid,
+        id: customer?.id,
+        full_name: form.full_name.trim(),
+        phone: cleanPhone,
+        address: form.address.trim(),
+        price_type: terms ? form.price_type : (customer?.price_type ?? "RETAIL"),
+        credit_limit: terms ? parseNum(form.credit_limit) : (customer?.credit_limit ?? 0),
+        active_debt: customer?.active_debt ?? 0,
+      });
+      await enqueueUpsert(uuid, "customer_upsert", payload);
+    });
+    toast(navigator.onLine ? "Mijoz saqlandi" : "Mijoz offline saqlandi");
     onDone();
   });
   return (
@@ -114,24 +132,36 @@ function SupplierSheet({ user, supplier, onClose, onDone }: { user: AuthUser; su
   const [history, setHistory] = useState<SupplierHistory | null>(null);
   const [returning, setReturning] = useState(false);
   const { busy, run } = useBusy();
-  useEffect(() => { if (supplier) api<SupplierHistory>(`/inventory/suppliers/${supplier.id}/history/`).then(setHistory).catch(toastError); }, [supplier]);
+  useEffect(() => { if (supplier?.id) api<SupplierHistory>(`/inventory/suppliers/${supplier.id}/history/`).then(setHistory).catch(() => undefined); }, [supplier]);
   const save = () => run(async () => {
-    if (supplier) await api(`/inventory/suppliers/${supplier.id}/`, "PATCH", form);
-    else await api("/inventory/suppliers/", "POST", form);
-    toast("Saqlandi");
+    const uuid = supplier?.client_uuid ?? makeUuid();
+    const payload = { name: form.name.trim(), phone: form.phone.trim(), company: form.company.trim() };
+    await db.transaction("rw", [db.suppliers, db.sync_queue], async () => {
+      await db.suppliers.put({
+        client_uuid: uuid,
+        id: supplier?.id,
+        name: payload.name,
+        phone: payload.phone,
+        company: payload.company,
+        balance: supplier?.balance ?? 0,
+      });
+      await enqueueUpsert(uuid, "supplier_upsert", payload);
+    });
+    toast(navigator.onLine ? "Ta'minotchi saqlandi" : "Ta'minotchi offline saqlandi");
     onDone();
   });
   const pay = () => run(async () => {
-    await api(`/inventory/suppliers/${supplier!.id}/pay/`, "POST", { amount: parseNum(amount), payment_method: method });
+    if (!supplier?.id) throw new Error("Avval internetga ulanib sinxronlang");
+    await api(`/inventory/suppliers/${supplier.id}/pay/`, "POST", { amount: parseNum(amount), payment_method: method });
     toast("To'lov yozildi, kassadan chiqarildi");
     onDone();
   });
-  if (supplier && returning) return <SupplierReturnSheet user={user} supplier={supplier} onClose={() => setReturning(false)} onDone={onDone} />;
+  if (supplier?.id && returning) return <SupplierReturnSheet user={user} supplier={supplier} onClose={() => setReturning(false)} onDone={onDone} />;
   return (
     <Sheet title={supplier ? supplier.name : "Yangi ta'minotchi"} onClose={onClose}>
       {supplier && supplier.balance < 0 && <div className="p-3 rounded-2xl bg-emerald-50 text-sm">Ta&apos;minotchining bizga qarzi: <b className="text-emerald-800">{formatUZS(-supplier.balance)}</b></div>}
-      {supplier && <Btn tone="gray" onClick={() => setReturning(true)}><Undo2 className="w-4 h-4" /> Tovarni qaytarish</Btn>}
-      {supplier && supplier.balance > 0 && can(user, "can_manage_expenses") && (
+      {supplier?.id && <Btn tone="gray" onClick={() => setReturning(true)}><Undo2 className="w-4 h-4" /> Tovarni qaytarish</Btn>}
+      {supplier?.id && supplier.balance > 0 && can(user, "can_manage_expenses") && (
         <div className="p-3 rounded-2xl bg-rose-50 space-y-2.5">
           <div className="text-sm">Qarzimiz: <b className="text-rose-700">{formatUZS(supplier.balance)}</b></div>
           <NumInput aria-label="To'lov summasi" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="To'lov summasi" />

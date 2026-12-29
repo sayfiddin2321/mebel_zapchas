@@ -99,18 +99,19 @@ export interface SyncResult {
 let running: Promise<SyncResult> | null = null;
 
 /** Bir vaqtda faqat bitta sinxron ishlaydi: parallel yuborish tartibni buzadi. */
-export function syncWithServer(fullPull = false): Promise<SyncResult> {
+export function syncWithServer(fullPull = false, forceAttempt = false): Promise<SyncResult> {
   if (running) {
-    return fullPull ? running.catch(() => undefined).then(() => syncWithServer(true)) : running;
+    return fullPull ? running.catch(() => undefined).then(() => syncWithServer(true, forceAttempt)) : running;
   }
-  running = runSync(fullPull).finally(() => {
+  running = runSync(fullPull, forceAttempt).finally(() => {
     running = null;
   });
   return running;
 }
 
-async function runSync(fullPull: boolean): Promise<SyncResult> {
-  if (!hasSession() || !navigator.onLine) return { changed: false };
+async function runSync(fullPull: boolean, forceAttempt = false): Promise<SyncResult> {
+  if (!hasSession()) return { changed: false };
+  if (!forceAttempt && !navigator.onLine) return { changed: false };
   let pushed = false;
   try {
     pushed = await pushQueue();

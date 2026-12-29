@@ -1,14 +1,21 @@
 import type { CapacitorConfig } from "@capacitor/cli";
 
-// Sinov APK do'kondagi Wi-Fi ichida http:// serverga ulanadi. Haqiqiy relizda faqat HTTPS.
+// Universal APK: androidScheme="https" kamera/skaner uchun xavfsiz kontekst beradi,
+// allowMixedContent + cleartext esa local Wi-Fi (http://) va production (https://) ikkalasini ham qo'llab-quvvatlaydi.
 declare const process: { env: Record<string, string | undefined> };
-const isTest = process.env.MEBELPOS_TEST_APK === "1";
+const allowHttp = process.env.MEBELPOS_ALLOW_HTTP === "1" || process.env.MEBELPOS_TEST_APK === "1";
 
 const config: CapacitorConfig = {
-  appId: isTest ? "uz.mebelpos.mobile.test" : "uz.mebelpos.mobile",
-  appName: isTest ? "MebelPOS Sinov" : "MebelPOS",
+  appId: "uz.mebelpos.mobile",
+  appName: "MebelPOS",
   webDir: "dist",
-  server: isTest ? { androidScheme: "http", cleartext: true } : { androidScheme: "https" },
+  server: {
+    androidScheme: "https",
+    cleartext: allowHttp,
+  },
+  android: {
+    allowMixedContent: allowHttp,
+  },
 };
 
 export default config;
