@@ -175,8 +175,8 @@ SPECTACULAR_SETTINGS = {
     "VERSION": "1.0.0",
 }
 
-# SMS Gateway settings
-SMS_PROVIDER = os.getenv("SMS_PROVIDER", "mock")
+# SMS Gateway settings (testlarda haqiqiy SMS balansi sarflanmaydi)
+SMS_PROVIDER = "mock" if "test" in sys.argv else os.getenv("SMS_PROVIDER", "mock")
 ESKIZ_EMAIL = os.getenv("ESKIZ_EMAIL", "")
 ESKIZ_PASSWORD = os.getenv("ESKIZ_PASSWORD", "")
 ESKIZ_FROM = os.getenv("ESKIZ_FROM", "4546")
