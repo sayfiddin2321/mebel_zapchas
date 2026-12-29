@@ -137,9 +137,14 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 CORS_ALLOW_ALL_ORIGINS = DEBUG
 # https://localhost va capacitor://localhost - Android/iOS Capacitor ilovalari manzili
+# http://127.0.0.1:<port> - Windows Desktop (Electron) ilovasi ichki serveri manzili
 CORS_ALLOWED_ORIGINS = sorted(
     {*env_list("CORS_ALLOWED_ORIGINS", "http://localhost:3000"), "https://localhost", "capacitor://localhost", "http://localhost"}
 )
+CORS_ALLOWED_ORIGIN_REGEXES = [
+    r"^http://127\.0\.0\.1(:\d+)?$",
+    r"^http://localhost(:\d+)?$",
+]
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
