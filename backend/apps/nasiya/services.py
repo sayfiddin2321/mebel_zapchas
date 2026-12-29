@@ -17,11 +17,15 @@ from apps.shops.models import Shop
 logger = logging.getLogger(__name__)
 
 
+REMINDER_TYPES = ("REMINDER_3D", "REMINDER_2D", "REMINDER_1D", "REMINDER_0D")
+PAYMENT_SMS_TYPES = ("PARTIAL_PAYMENT", "PAID_OFF")
+
+
 def format_uzs(amount: Decimal) -> str:
     return f"{int(Decimal(str(amount))):,}".replace(",", " ") + " so'm"
 
 
-def build_sms_text(debt: Debt, sms_type: str) -> str:
+def build_sms_text(debt: Debt, sms_type: str, paid_amount: Decimal | None = None) -> str:
     shop_name = debt.shop.name
     customer_name = debt.customer.full_name
     remaining_str = format_uzs(debt.remaining_amount)
@@ -32,6 +36,18 @@ def build_sms_text(debt: Debt, sms_type: str) -> str:
             f"Hurmatli {customer_name}! '{shop_name}' do'konidan {format_uzs(debt.total_amount)} "
             f"miqdorida nasiya rasmiylashtirildi. Qolgan qarz: {remaining_str}. "
             f"Qaytarish sanasi: {due_str}. Tel: {debt.shop.phone}"
+        )
+    if sms_type == "PARTIAL_PAYMENT":
+        paid_str = format_uzs(paid_amount or Decimal("0"))
+        return (
+            f"Hurmatli {customer_name}! '{shop_name}' do'koniga {paid_str} nasiya to'lovi qabul qilindi. "
+            f"Qolgan qarz: {remaining_str}. Qaytarish sanasi: {due_str}. Tel: {debt.shop.phone}"
+        )
+    if sms_type == "PAID_OFF":
+        paid_str = format_uzs(paid_amount or Decimal("0"))
+        return (
+            f"Hurmatli {customer_name}! '{shop_name}' do'koniga {paid_str} to'lov qabul qilindi. "
+            f"Nasiya qarzingiz to'liq yopildi! Ishonchingiz uchun rahmat. Tel: {debt.shop.phone}"
         )
     if sms_type == "REMINDER_3D":
         return (
@@ -106,11 +122,12 @@ def _touch(debt: Debt):
     Debt.objects.get(pk=debt.pk).save(update_fields=["sync_version"])
 
 
-def cancel_pending_sms_for_debt(debt: Debt) -> int:
-    """Cancels all unsent SMS reminders once a debt is paid off or cancelled."""
-    return ScheduledSMS.objects.filter(debt=debt, status__in=["PENDING", "FAILED"]).update(
-        status="CANCELLED", updated_at=timezone.now()
-    )
+def cancel_pending_sms_for_debt(debt: Debt, *, include_payments: bool = False) -> int:
+    """Qarz yopilganda eslatmalarni, bekor qilinganda esa barcha kutilayotgan SMSlarni bekor qiladi."""
+    qs = ScheduledSMS.objects.filter(debt=debt, status__in=["PENDING", "FAILED"])
+    if not include_payments:
+        qs = qs.filter(sms_type__in=("ON_CREATE", *REMINDER_TYPES))
+    return qs.update(status="CANCELLED", updated_at=timezone.now())
 
 
 def dispatch_single_sms(sms: ScheduledSMS, now=None) -> ScheduledSMS:
@@ -134,10 +151,13 @@ def dispatch_single_sms(sms: ScheduledSMS, now=None) -> ScheduledSMS:
         _touch(debt)
         return sms
 
-    if debt.status in ("PAID", "CANCELLED") or debt.remaining_amount <= 0 or debt.is_deleted:
+    is_payment_sms = sms.sms_type in PAYMENT_SMS_TYPES
+    if debt.is_deleted or debt.status == "CANCELLED":
+        return finish("CANCELLED")
+    if not is_payment_sms and (debt.status == "PAID" or debt.remaining_amount <= 0):
         return finish("CANCELLED")
     # Kechikib qolgan "3 kun qoldi" kabi eslatma endi noto'g'ri ma'lumot beradi
-    if sms.sms_type != "ON_CREATE" and timezone.localdate(sms.scheduled_for) < timezone.localdate(now or timezone.now()):
+    if sms.sms_type in REMINDER_TYPES and timezone.localdate(sms.scheduled_for) < timezone.localdate(now or timezone.now()):
         return finish("CANCELLED", "Eslatma vaqti o'tib ketgan.")
     if not shop.sms_enabled or not shop.is_active:
         sms.status, sms.last_error = "PENDING", "Do'kon uchun SMS xizmati o'chirilgan yoki do'kon faol emas."
@@ -146,8 +166,10 @@ def dispatch_single_sms(sms: ScheduledSMS, now=None) -> ScheduledSMS:
     if shop.sms_balance <= 0:
         return finish("FAILED", "SMS balansi tugagan.", failed_attempt=True)
 
-    # Dynamically rebuild text so partial payments show up-to-date remaining debt!
-    sms.message = build_sms_text(debt, sms.sms_type)
+    # Eslatmalarda qisman to'lovdan keyingi haqiqiy qolgan qarz matni yangilanadi;
+    # to'lov cheki SMSi esa o'sha to'lov paytidagi aniq matni bilan ketadi.
+    if not is_payment_sms or not sms.message:
+        sms.message = build_sms_text(debt, sms.sms_type)
     provider = get_sms_provider()
     try:
         sms.provider_message_id = provider.send(sms.phone, sms.message, sender_name=shop.sms_sender_name)
@@ -271,6 +293,22 @@ def apply_debt_payment(
         note=f"Nasiya to'lovi: {debt.customer.full_name}",
         occurred_at=payment.paid_at,
     )
+    # Qisman to'lov yoki to'liq yopish bo'yicha darhol mijozga SMS yuborish
+    pay_sms_type = "PAID_OFF" if debt.remaining_amount == 0 else "PARTIAL_PAYMENT"
+    pay_sms, _ = ScheduledSMS.objects.get_or_create(
+        payment=payment,
+        sms_type=pay_sms_type,
+        defaults={
+            "shop": debt.shop,
+            "debt": debt,
+            "phone": debt.customer.phone,
+            "message": build_sms_text(debt, pay_sms_type, paid_amount=amount),
+            "scheduled_for": timezone.now(),
+            "status": "PENDING",
+        },
+    )
+    if settings.SMS_INLINE_DISPATCH:
+        transaction.on_commit(lambda sms=pay_sms: dispatch_single_sms(sms))
     return payment
 
 
@@ -285,7 +323,7 @@ def reduce_debt_for_return(debt: Debt, amount: Decimal, *, cancelled: bool) -> D
     elif debt.remaining_amount == 0:
         debt.status = "PAID"
     if debt.remaining_amount == 0:
-        cancel_pending_sms_for_debt(debt)
+        cancel_pending_sms_for_debt(debt, include_payments=cancelled)
     debt.save(update_fields=["remaining_amount", "returned_amount", "status"])
     return reduced
 
@@ -300,7 +338,7 @@ def reschedule_debt(*, debt: Debt, due_date, user) -> Debt:
     old, debt.due_date = debt.due_date, due_date
     debt.status = _open_status(debt)
     debt.save(update_fields=["due_date", "status"])
-    ScheduledSMS.objects.filter(debt=debt).exclude(sms_type="ON_CREATE").delete()
+    ScheduledSMS.objects.filter(debt=debt, sms_type__in=REMINDER_TYPES).delete()
     schedule_five_sms_for_debt(debt)
     log_audit(
         shop=debt.shop, user=user, action="UPDATE", entity_type="Debt", entity_id=debt.id,

@@ -183,8 +183,9 @@ class MebelPOSFullFlowTests(TestCase):
         self.assertEqual(sms_qs.filter(sms_type="ON_CREATE", status="SENT").count(), 1)
         self.assertEqual(sms_qs.filter(status="PENDING").count(), 4)
 
-        # Partial payment of 400,000 -> remaining becomes 600,000
-        pay1 = c1.post(f"/api/v1/nasiya/debts/{debt.id}/pay/", {"amount": "400000", "payment_method": "CASH"}, format="json")
+        # Partial payment of 400,000 -> remaining becomes 600,000 + PARTIAL_PAYMENT SMS sent immediately!
+        with self._on_commit():
+            pay1 = c1.post(f"/api/v1/nasiya/debts/{debt.id}/pay/", {"amount": "400000", "payment_method": "CASH"}, format="json")
         self.assertEqual(pay1.status_code, 201)
         debt.refresh_from_db()
         self.assertEqual(debt.remaining_amount, Decimal("600000"))
@@ -198,13 +199,19 @@ class MebelPOSFullFlowTests(TestCase):
         self.assertEqual(r3.status, "SENT")
         self.assertIn("600 000 so'm", r3.message)
 
-        # Pay remaining 600,000 early -> remaining 3 reminders (2D, 1D, 0D) MUST be auto-CANCELLED!
-        pay2 = c1.post(f"/api/v1/nasiya/debts/{debt.id}/pay/", {"amount": "600000", "payment_method": "CASH"}, format="json")
+        # Pay remaining 600,000 early -> remaining 3 reminders (2D, 1D, 0D) MUST be auto-CANCELLED + PAID_OFF SMS SENT!
+        with self._on_commit():
+            pay2 = c1.post(f"/api/v1/nasiya/debts/{debt.id}/pay/", {"amount": "600000", "payment_method": "CASH"}, format="json")
         self.assertEqual(pay2.status_code, 201)
         debt.refresh_from_db()
         self.assertEqual(debt.status, "PAID")
         self.assertEqual(ScheduledSMS.objects.filter(debt=debt, status="PENDING").count(), 0)
         self.assertEqual(ScheduledSMS.objects.filter(debt=debt, status="CANCELLED").count(), 3)
+        partial_sms = ScheduledSMS.objects.get(debt=debt, sms_type="PARTIAL_PAYMENT", status="SENT")
+        self.assertIn("400 000 so'm", partial_sms.message)
+        self.assertIn("600 000 so'm", partial_sms.message)
+        paid_sms = ScheduledSMS.objects.get(debt=debt, sms_type="PAID_OFF", status="SENT")
+        self.assertIn("to'liq yopildi", paid_sms.message)
 
     def test_offline_sync_idempotency_and_delta_stock(self):
         c1 = self._auth_client("+998901112233", "owner123")
@@ -449,10 +456,13 @@ class MebelPOSFullFlowTests(TestCase):
         sup = Supplier.objects.get(shop=self.shop1, client_uuid=sup_uuid)
         self.assertEqual(sup.balance, Decimal("100000.00"))
 
-        # Nasiya qarzi: 5*20000 = 100000 - 40000 (initial) - 25000 (offline pay) = 35000 + 5 SMS rejalangan!
+        # Nasiya qarzi: 5*20000 = 100000 - 40000 (initial) - 25000 (offline pay) = 35000 + 5 ta rejalangan + 1 ta qisman to'lov SMS!
         debt = Debt.objects.get(shop=self.shop1, client_uuid=debt_uuid)
         self.assertEqual(debt.remaining_amount, Decimal("35000.00"))
-        self.assertEqual(ScheduledSMS.objects.filter(debt=debt).count(), 5)
+        self.assertEqual(ScheduledSMS.objects.filter(debt=debt).count(), 6)
+        partial_sms = ScheduledSMS.objects.get(debt=debt, sms_type="PARTIAL_PAYMENT")
+        self.assertIn("25 000 so'm", partial_sms.message)
+        self.assertIn("35 000 so'm", partial_sms.message)
 
         # Kassa balansi: -100000 (kirim) + 40000 (savdo) + 25000 (nasiya) - 15000 (xarajat) + 200000 (manual in) = +150000
         bal = c1.get("/api/v1/sales/cashbox/balance/").data

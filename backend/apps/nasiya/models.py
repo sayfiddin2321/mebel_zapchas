@@ -62,6 +62,8 @@ class ScheduledSMS(TenantModel):
         ("REMINDER_2D", "2 kun oldin eslatma"),
         ("REMINDER_1D", "1 kun oldin eslatma"),
         ("REMINDER_0D", "Qaytarish kuni eslatma"),
+        ("PARTIAL_PAYMENT", "Qisman to'lov qabul qilindi"),
+        ("PAID_OFF", "Nasiya to'liq yopildi"),
     ]
     STATUS_CHOICES = [
         ("PENDING", "Kutilmoqda"),
@@ -72,6 +74,9 @@ class ScheduledSMS(TenantModel):
     ]
 
     debt = models.ForeignKey(Debt, on_delete=models.CASCADE, related_name="scheduled_sms")
+    payment = models.ForeignKey(
+        DebtPayment, on_delete=models.SET_NULL, null=True, blank=True, related_name="sms_notifications"
+    )
     sms_type = models.CharField(max_length=20, choices=SMS_TYPE_CHOICES)
     phone = models.CharField(max_length=20)
     message = models.TextField(blank=True, default="")
@@ -86,7 +91,18 @@ class ScheduledSMS(TenantModel):
 
     class Meta:
         ordering = ["scheduled_for"]
-        unique_together = [("debt", "sms_type")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["debt", "sms_type"],
+                condition=models.Q(payment__isnull=True),
+                name="uniq_scheduled_sms_per_debt_type",
+            ),
+            models.UniqueConstraint(
+                fields=["payment", "sms_type"],
+                condition=models.Q(payment__isnull=False),
+                name="uniq_payment_sms_per_payment",
+            ),
+        ]
 
     def __str__(self):
         return f"SMS [{self.sms_type}] -> {self.phone} ({self.status})"
