@@ -1,0 +1,57 @@
+{
+  "name": "mebelpos-desktop",
+  "version": "1.0.0",
+  "description": "MebelPOS — Mebel zapchastlari do'koni uchun offline-first Windows Desktop dasturi",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "build:ui": "npm --prefix ../mobile-app run build",
+    "build:win": "npm run build:ui && electron-builder --win portable",
+    "build:installer": "npm run build:ui && electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "uz.mebelpos.desktop",
+    "productName": "MebelPOS",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../mobile-app/dist",
+        "to": "webapp"
+      },
+      {
+        "from": "../mobile-app/public/icons/icon-512.png",
+        "to": "icon.png"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "../mobile-app/public/icons/icon-512.png"
+    },
+    "portable": {
+      "artifactName": "MebelPOS-Desktop-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "MebelPOS-Setup-${version}.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12"
+  }
+}
