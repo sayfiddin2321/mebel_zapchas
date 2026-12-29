@@ -54,15 +54,17 @@ services:
         condition: service_healthy
     command: ["sh", "-c", "while true; do python manage.py dispatch_due_sms || true; sleep 60; done"]
 
-  # Har kuni zaxira, oxirgi 30 kunlik saqlanadi
+  # Har kuni zaxira, oxirgi 30 kunlik saqlanadi + ixtiyoriy Telegram kanalga avtomatik yuborish
   backup:
     image: postgres:16-alpine
     restart: unless-stopped
+    env_file: .env
     environment:
       PGHOST: postgres
       PGDATABASE: ${DB_NAME:-mebelpos}
       PGUSER: ${DB_USER:-mebelpos}
       PGPASSWORD: ${DB_PASSWORD:?DB_PASSWORD deploy/.env faylida berilishi shart}
+      DOMAIN: ${DOMAIN:-mebelpos.uz}
     depends_on:
       postgres:
         condition: service_healthy

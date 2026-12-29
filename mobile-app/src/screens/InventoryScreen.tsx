@@ -500,7 +500,13 @@ function Conversions({ product, units, onDone }: { product: LocalProduct; units:
 }
 
 function StockInSheet({ initial, products, canPay, onClose, onDone }: { initial: LocalProduct | null; products: LocalProduct[]; canPay: boolean; onClose: () => void; onDone: () => void }) {
-  const { lines, total, editor } = useItemLines(products, initial);
+  const { lines, total: rawTotal, editor } = useItemLines(products, initial);
+  const usdRate = Number(getShopMeta()?.usd_rate || 12900);
+  const [costCurrency, setCostCurrency] = useState<"UZS" | "USD">("UZS");
+  const isUsd = costCurrency === "USD";
+  const mult = isUsd ? usdRate : 1;
+  const total = round2(rawTotal * mult);
+
   const [suppliers, setSuppliers] = useState<LocalSupplier[]>([]);
   const [supplier, setSupplier] = useState("");
   const [track, setTrack] = useState(canPay);
@@ -525,9 +531,10 @@ function StockInSheet({ initial, products, canPay, onClose, onDone }: { initial:
         for (const l of lines) {
           const current = await db.products.get(l.uuid);
           if (!current) continue;
+          const uzsUnitCost = round2(l.costNum * mult);
           await db.products.update(l.uuid, {
             stock_qty: round3(current.stock_qty + l.qtyNum * l.multiplier),
-            ...(current.cost_price !== null ? { cost_price: round2(l.costNum / l.multiplier) } : {}),
+            ...(current.cost_price !== null ? { cost_price: round2(uzsUnitCost / l.multiplier) } : {}),
           });
         }
         await enqueueOp(
@@ -537,9 +544,15 @@ function StockInSheet({ initial, products, canPay, onClose, onDone }: { initial:
             supplier_id: supplier ? Number(supplier) : null,
             paid_amount: track ? paidNum : null,
             payment_method: method,
-            note: note.trim() || "Kirim",
+            note: (note.trim() || "Kirim") + (isUsd ? ` (kurs: ${usdRate})` : ""),
             occurred_at: new Date().toISOString(),
-            items: lines.map((l) => ({ product_id: l.product.id, product_uuid: l.uuid, unit_id: l.unitId, quantity: l.qtyNum, unit_cost: l.costNum })),
+            items: lines.map((l) => ({
+              product_id: l.product.id,
+              product_uuid: l.uuid,
+              unit_id: l.unitId,
+              quantity: l.qtyNum,
+              unit_cost: round2(l.costNum * mult),
+            })),
           },
           { stock_delta: stock }
         );
@@ -550,6 +563,18 @@ function StockInSheet({ initial, products, canPay, onClose, onDone }: { initial:
 
   return (
     <Sheet title="Kirim hujjati" onClose={onClose}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-slate-600">Kelish narxi valyutasi:</span>
+        <div className="flex gap-1.5">
+          <Chip active={!isUsd} onClick={() => setCostCurrency("UZS")}>So&apos;m (UZS)</Chip>
+          <Chip active={isUsd} onClick={() => setCostCurrency("USD")}>Dollar ($)</Chip>
+        </div>
+      </div>
+      {isUsd && (
+        <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+          Narxlarni <b>$ (USD)</b> da kiriting · Kurs: <b>1 $ = {formatUZS(usdRate)}</b> · Jami: <b>${rawTotal.toFixed(2)} = {formatUZS(total)}</b>
+        </div>
+      )}
       {editor}
       <Field label="Ta'minotchi">
         <select value={supplier} onChange={(e) => setSupplier(e.target.value)} className={inputCls}>

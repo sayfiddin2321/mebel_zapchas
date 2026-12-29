@@ -89,4 +89,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$VERSION_NAME" "$RUNNER_TEMP/mebelpos-$VERSION_NAME.apk" --target "$GITHUB_SHA" --title "MebelPOS $VERSION_NAME" --notes "Versiya kodi: $VERSION_CODE. Server: $DOMAIN"
+          gh release create "v$VERSION_NAME" "$RUNNER_TEMP/mebelpos-$VERSION_NAME.apk" --target "$GITHUB_SHA" --title "MebelPOS $VERSION_NAME" --notes "Versiya kodi: $VERSION_CODE. Server: $DOMAIN" \
+            || gh release upload "v$VERSION_NAME" "$RUNNER_TEMP/mebelpos-$VERSION_NAME.apk" --clobber

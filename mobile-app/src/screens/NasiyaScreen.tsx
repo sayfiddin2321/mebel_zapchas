@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { CalendarClock, CheckCircle2, Clock, MapPin, Phone } from "lucide-react";
+import { CalendarClock, CheckCircle2, Clock, CloudDownload, MapPin, Phone } from "lucide-react";
 import { db, enqueueOp, makeUuid, type LocalDebt } from "../lib/db";
-import { api } from "../lib/api";
+import { api, type Page } from "../lib/api";
 import { addDays, formatUZS, localDate, localDateTime, parseNum, round2 } from "../lib/util";
 import { useGsapStagger } from "../lib/motion";
 import { ask, Avatar, Btn, Chip, Empty, Field, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
@@ -31,11 +31,39 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
   const [filter, setFilter] = useState<Filter>("ALL");
   const [query, setQuery] = useState("");
   const [openUuid, setOpenUuid] = useState<string | null>(null);
+  const [archiveRows, setArchiveRows] = useState<LocalDebt[] | null>(null);
+  const { busy: loadingArchive, run: runArchive } = useBusy();
   const ref = useGsapStagger([]);
 
   useEffect(() => {
     db.debts.toArray().then((rows) => setDebts(rows.sort((a, b) => a.due_date.localeCompare(b.due_date))));
   }, [refreshTick]);
+
+  const loadFullPaidArchive = () =>
+    runArchive(async () => {
+      const q = query.trim() ? `&search=${encodeURIComponent(query.trim())}` : "";
+      const res = await api<Page<Record<string, unknown>>>(`/nasiya/debts/?status=PAID${q}`);
+      const mapped: LocalDebt[] = (res.results || []).map((d) => ({
+        client_uuid: String(d.client_uuid),
+        id: Number(d.id),
+        customer_name: String(d.customer_name || ""),
+        customer_phone: String(d.customer_phone || ""),
+        customer_address: String(d.customer_address || ""),
+        sale_uuid: (d.sale_uuid as string | null) ?? null,
+        items_summary: String(d.items_summary || ""),
+        total_amount: Number(d.total_amount || 0),
+        initial_payment: Number(d.initial_payment || 0),
+        remaining_amount: Number(d.remaining_amount || 0),
+        issued_date: String(d.issued_date || ""),
+        due_date: String(d.due_date || ""),
+        status: String(d.status || "PAID"),
+        payments: (d.payments as LocalDebt["payments"]) || [],
+        scheduled_sms: (d.scheduled_sms as LocalDebt["scheduled_sms"]) || [],
+        synced: 1,
+      }));
+      setArchiveRows(mapped);
+      toast(`Server arxividan ${mapped.length} ta yopilgan qarz yuklandi`);
+    });
 
   const today = localDate();
   const active = debts.filter((d) => d.status !== "PAID" && d.status !== "CANCELLED");
@@ -43,14 +71,14 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
     ALL: active,
     OVERDUE: active.filter((d) => d.due_date < today),
     TODAY: active.filter((d) => d.due_date === today),
-    PAID: debts.filter((d) => d.status === "PAID"),
+    PAID: archiveRows ?? debts.filter((d) => d.status === "PAID"),
   };
   const sum = (rows: LocalDebt[]) => rows.reduce((a, d) => a + d.remaining_amount, 0);
   const found = groups[filter].filter((d) =>
     `${d.customer_name} ${d.customer_phone} ${d.customer_address ?? ""}`.toLowerCase().includes(query.trim().toLowerCase())
   );
   const { shown, more } = useLimited(found, filter + query);
-  const selected = debts.find((d) => d.client_uuid === openUuid) ?? null;
+  const selected = (archiveRows ?? debts).find((d) => d.client_uuid === openUuid) ?? debts.find((d) => d.client_uuid === openUuid) ?? null;
 
   return (
     <div ref={ref} className="p-4 pt-1 pb-32 lg:pb-8 space-y-4">
@@ -77,6 +105,15 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
           </Chip>
         ))}
       </div>
+
+      {filter === "PAID" && (
+        <div className="flex items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-2xl p-3 text-xs text-emerald-900">
+          <span>Barcha yopilgan qarzdorlar serverda abadiy saqlanadi.</span>
+          <Btn small tone="green" disabled={loadingArchive} onClick={loadFullPaidArchive}>
+            <CloudDownload className="w-3.5 h-3.5" /> {loadingArchive ? "Yuklanmoqda..." : "To'liq arxiv"}
+          </Btn>
+        </div>
+      )}
 
       {shown.length === 0 && <Empty>Bu yerda nasiya yo&apos;q</Empty>}
       <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3 items-start">

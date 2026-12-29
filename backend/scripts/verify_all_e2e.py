@@ -264,14 +264,66 @@ def main():
         assert_ok(requests.get(f"{BASE}/shops/app/version/"), (200,), "10e. APK versiya API")
         assert_ok(requests.post(f"{BASE}/shops/backup/", headers=sa_h), (200,), "10f. Super Admin Backup")
 
-        # 11. Block & Unblock shop test
-        assert_ok(requests.post(f"{BASE}/shops/list/{shop_id}/toggle-active/", headers=sa_h), (200,), "11a. Do'konni bloklash")
+        # 11. USD/UZS auto-repricing + Smeta/Bron lifecycle + Stock-In History
+        usd_prod = assert_ok(
+            requests.post(
+                f"{BASE}/inventory/products/",
+                headers=ow_h,
+                json={
+                    "name": "Blum Petlya USD",
+                    "base_unit": unit_by_short["dona"],
+                    "price_currency": "USD",
+                    "cost_price_usd": "1.00",
+                    "sell_price_usd": "2.00",
+                    "stock_qty": "40",
+                    "warehouse_location": "A-09",
+                },
+            ),
+            (201,),
+            "11a. USD mahsulot yaratish ($2.00)",
+        ).json()
+        rate_resp = assert_ok(
+            requests.patch(f"{BASE}/shops/my-shop/", headers=ow_h, json={"usd_rate": "13000"}),
+            (200,),
+            "11b. Dollar kursini 13 000 so'mga yangilash",
+        ).json()
+        assert rate_resp["updated_usd_products"] >= 1
+        usd_after = requests.get(f"{BASE}/inventory/products/{usd_prod['id']}/", headers=ow_h).json()
+        assert float(usd_after["sell_price"]) == 26000.0, usd_after
+        print("[PASS] 11c. USD mahsulot narxi avtomatik 26 000 so'mga qayta hisoblandi")
+
+        quote = assert_ok(
+            requests.post(
+                f"{BASE}/sales/quotes/",
+                headers=ow_h,
+                json={
+                    "customer_name": "Usta Aziz",
+                    "customer_phone": "+998931230000",
+                    "is_reserved": True,
+                    "valid_until": str(date.today() + timedelta(days=3)),
+                    "items_input": [{"product": usd_prod["id"], "unit": unit_by_short["dona"], "quantity": "10"}],
+                },
+            ),
+            (201,),
+            "11d. Smeta / Bron (10 dona band qilish)",
+        ).json()
+        assert quote["status"] == "RESERVED"
+        assert_ok(
+            requests.post(f"{BASE}/sales/quotes/{quote['id']}/convert/", headers=ow_h, json={"payment_type": "CASH"}),
+            (201,),
+            "11e. Bronni 1 bosishda Savdoga aylantirish",
+        )
+        stock_ins = assert_ok(requests.get(f"{BASE}/inventory/stock-in/", headers=ow_h), (200,), "11f. Kirimlar tarixi API").json()
+        assert len(stock_ins["results"]) >= 1
+
+        # 12. Block & Unblock shop test
+        assert_ok(requests.post(f"{BASE}/shops/list/{shop_id}/toggle-active/", headers=sa_h), (200,), "12a. Do'konni bloklash")
         blocked_login = requests.post(f"{BASE}/auth/login/", json={"phone": owner_phone, "password": "password123"})
         assert blocked_login.status_code == 403, f"Expected 403, got {blocked_login.status_code}"
-        print("[PASS] 11b. Bloklangan do'kon kirishi 403 bilan to'sildi")
-        assert_ok(requests.post(f"{BASE}/shops/list/{shop_id}/toggle-active/", headers=sa_h), (200,), "11c. Do'konni qayta faollashtirish")
+        print("[PASS] 12b. Bloklangan do'kon kirishi 403 bilan to'sildi")
+        assert_ok(requests.post(f"{BASE}/shops/list/{shop_id}/toggle-active/", headers=sa_h), (200,), "12c. Do'konni qayta faollashtirish")
 
-        print("\n=== BARCHA 11 BLOK / 28 TA JONLI HTTP TEST 100% MUVAFFAQIYATLI O'TDI! ===")
+        print("\n=== BARCHA 12 BLOK / 35 TA JONLI HTTP TEST 100% MUVAFFAQIYATLI O'TDI! ===")
     finally:
         proc.terminate()
         proc.wait(timeout=5)

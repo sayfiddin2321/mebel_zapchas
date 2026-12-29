@@ -1,6 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import {
-  BarChart3, Banknote, ChevronRight, ClipboardList, Clock, CloudUpload, Contact, FileSpreadsheet, FileText, History, KeyRound, Power, RefreshCw,
+import { ArrowDownToLine, BarChart3, Banknote, ChevronRight, ClipboardList, Clock, CloudUpload, Contact, FileSpreadsheet, FileText, History, KeyRound, Power, RefreshCw,
   Settings, Smartphone, Truck, Users,
 } from "lucide-react";
 import { db, enqueueOp, makeUuid, type LocalAttendance } from "../lib/db";
@@ -129,6 +128,7 @@ export default function MoreScreen({ user, pendingCount, failedCount, onOpen, on
 
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
         {tile(FileText, "bg-indigo-100 text-indigo-800", "Smeta / Zakaz (Bron)", "quotes", can(user, "can_sell"))}
+        {tile(ArrowDownToLine, "bg-emerald-100 text-emerald-800", "Kirimlar tarixi", "stock_in", can(user, "can_stock_in"))}
         {tile(History, "bg-teal-100 text-teal-800", "Savdolar va qaytarish", "sales")}
         {tile(Banknote, "bg-rose-100 text-rose-800", "Kirim-chiqim, kassa", "cash", can(user, "can_manage_expenses"))}
         {tile(Users, "bg-violet-100 text-violet-800", "Xodimlar va oylik", "staff", isOwner)}
