@@ -65,6 +65,7 @@ class AttendanceSerializer(serializers.ModelSerializer):
 class PayrollTransactionSerializer(serializers.ModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name", read_only=True)
     created_by_name = serializers.CharField(source="created_by.full_name", read_only=True, default="")
+    payment_method = serializers.ChoiceField(choices=["CASH", "CARD"], default="CASH", write_only=True, required=False)
 
     class Meta:
         model = PayrollTransaction
@@ -78,6 +79,7 @@ class PayrollTransactionSerializer(serializers.ModelSerializer):
             "year",
             "month",
             "note",
+            "payment_method",
             "created_by_name",
             "created_at",
         ]
@@ -85,6 +87,7 @@ class PayrollTransactionSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def create(self, validated_data):
         user = self.context["request"].user
+        method = validated_data.pop("payment_method", "CASH") or "CASH"
         to_decimal(validated_data["amount"], "Summa", positive=True)
         tx = PayrollTransaction.objects.create(created_by=user, **validated_data)
         if tx.tx_type in ("ADVANCE", "SALARY_PAYMENT"):
@@ -93,7 +96,7 @@ class PayrollTransactionSerializer(serializers.ModelSerializer):
                 user=user,
                 direction="OUT",
                 source="SALARY",
-                method="CASH",
+                method=method,
                 amount=tx.amount,
                 reference_id=f"PAY-{tx.id}",
                 note=f"{tx.employee.full_name} - {tx.get_tx_type_display()} ({tx.month}/{tx.year})",

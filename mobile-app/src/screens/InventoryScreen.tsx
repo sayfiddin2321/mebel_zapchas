@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownToLine, FileUp, MapPin, PackagePlus, Pencil, ScanLine, Trash2 } from "lucide-react";
+import { ArrowDownToLine, FileDown, FileUp, MapPin, PackagePlus, Pencil, ScanLine, Trash2 } from "lucide-react";
 import { db, enqueueOp, makeUuid, type LocalCategory, type LocalProduct, type LocalSupplier, type LocalUnit } from "../lib/db";
 import { api, apiRaw } from "../lib/api";
 import { can, getShopMeta, type AuthUser } from "../lib/sync";
 import { saveBlob } from "../lib/files";
-import { formatUZS, parseNum, round2, round3 } from "../lib/util";
+import { formatUZS, matchesSearch, parseNum, round2, round3 } from "../lib/util";
 import { ask, Btn, cardCls, Chip, confirmAsk, Empty, Field, inputCls, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
 import { useItemLines } from "../components/ItemLines";
 import Scanner from "../components/Scanner";
@@ -39,12 +39,11 @@ export default function InventoryScreen({ user, onDataChanged, refreshTick }: Pr
   }, [refreshTick]);
 
   const filtered = useMemo(() => {
-    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return products.filter(
       (p) =>
         (!lowOnly || p.stock_qty <= p.min_stock) &&
         (category === null || p.category_id === category) &&
-        words.every((w) => `${p.name} ${p.barcode} ${p.warehouse_location}`.toLowerCase().includes(w))
+        matchesSearch(`${p.name} ${p.barcode} ${p.warehouse_location}`, query)
     );
   }, [products, query, lowOnly, category]);
   const { shown, more } = useLimited(filtered, `${query}${lowOnly}${category}`);
@@ -73,6 +72,23 @@ export default function InventoryScreen({ user, onDataChanged, refreshTick }: Pr
         {canManage && (
           <Btn small tone="gray" onClick={() => setImporting(true)}>
             <FileUp className="w-4 h-4" /> Exceldan yuklash
+          </Btn>
+        )}
+        {can(user, "can_view_reports") && (
+          <Btn
+            small
+            tone="gray"
+            onClick={async () => {
+              try {
+                const res = await apiRaw("/reports/export/?type=products&file_format=xlsx");
+                saveBlob(await res.blob(), "ombor_mahsulotlar.xlsx");
+                toast("Ombor Excelga yuklandi");
+              } catch {
+                toast("Yuklash uchun internet kerak", true);
+              }
+            }}
+          >
+            <FileDown className="w-4 h-4" /> Excelga yuklash
           </Btn>
         )}
       </div>
@@ -509,22 +525,29 @@ function StockInSheet({ initial, products, canPay, onClose, onDone }: { initial:
 
   const [suppliers, setSuppliers] = useState<LocalSupplier[]>([]);
   const [supplier, setSupplier] = useState("");
-  const [track, setTrack] = useState(canPay);
-  const [paid, setPaid] = useState<string | null>(null);
+  const [payMode, setPayMode] = useState<"FULL" | "NASIYA" | "NONE">(canPay ? "FULL" : "NONE");
+  const [partialPaid, setPartialPaid] = useState("0");
   const [method, setMethod] = useState<"CASH" | "CARD">("CASH");
+  const [balance, setBalance] = useState<{ cash_balance: number; card_balance: number } | null>(null);
   const [note, setNote] = useState("");
   const { busy, run } = useBusy();
 
   useEffect(() => {
     db.suppliers.orderBy("name").toArray().then(setSuppliers);
-  }, []);
+    if (canPay) {
+      api<{ cash_balance: number; card_balance: number }>("/sales/cashbox/balance/").then(setBalance).catch(() => setBalance(null));
+    }
+  }, [canPay]);
 
-  const paidNum = paid === null ? total : parseNum(paid);
+  const paidNum = payMode === "FULL" ? total : payMode === "NASIYA" ? round2(parseNum(partialPaid)) : 0;
+  const debtNum = payMode === "NASIYA" ? round2(Math.max(0, total - paidNum)) : 0;
   const save = () =>
     run(async () => {
       if (!lines.length || lines.some((l) => l.qtyNum <= 0 || l.costNum <= 0)) throw new Error("Har bir tovar uchun miqdor va kelish narxini kiriting");
-      if (track && paidNum > total) throw new Error("To'langan summa jamidan katta");
-      if (track && paidNum < total && !supplier) throw new Error("Qarzga olingan bo'lsa ta'minotchini tanlang");
+      if (payMode === "NASIYA") {
+        if (!supplier) throw new Error("Nasiyaga kirim qilish uchun ta'minotchini tanlang");
+        if (paidNum < 0 || paidNum > total) throw new Error("To'langan summa 0 dan jami summagacha bo'lsin");
+      }
       const stock: Record<string, number> = {};
       for (const l of lines) stock[l.uuid] = round3((stock[l.uuid] || 0) + l.qtyNum * l.multiplier);
       await db.transaction("rw", [db.products, db.sync_queue], async () => {
@@ -542,7 +565,7 @@ function StockInSheet({ initial, products, canPay, onClose, onDone }: { initial:
           "stock_in_create",
           {
             supplier_id: supplier ? Number(supplier) : null,
-            paid_amount: track ? paidNum : null,
+            paid_amount: payMode === "NONE" ? null : paidNum,
             payment_method: method,
             note: (note.trim() || "Kirim") + (isUsd ? ` (kurs: ${usdRate})` : ""),
             occurred_at: new Date().toISOString(),
@@ -557,13 +580,13 @@ function StockInSheet({ initial, products, canPay, onClose, onDone }: { initial:
           { stock_delta: stock }
         );
       });
-      toast("Kirim saqlandi");
+      toast(payMode === "NASIYA" && debtNum > 0 ? `Kirim saqlandi (qarz: ${formatUZS(debtNum)})` : "Kirim saqlandi");
       onDone();
     });
 
   return (
     <Sheet title="Kirim hujjati" onClose={onClose}>
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <span className="text-xs font-semibold text-slate-600">Kelish narxi valyutasi:</span>
         <div className="flex gap-1.5">
           <Chip active={!isUsd} onClick={() => setCostCurrency("UZS")}>So&apos;m (UZS)</Chip>
@@ -576,45 +599,95 @@ function StockInSheet({ initial, products, canPay, onClose, onDone }: { initial:
         </div>
       )}
       {editor}
-      <Field label="Ta'minotchi">
+      <Field label={payMode === "NASIYA" ? "Ta'minotchi (majburiy) *" : "Ta'minotchi (ixtiyoriy)"}>
         <select value={supplier} onChange={(e) => setSupplier(e.target.value)} className={inputCls}>
           <option value="">Tanlanmagan</option>
           {suppliers.map((s) => (
             <option key={s.id} value={s.id}>
-              {s.name}
+              {s.name}{s.balance > 0 ? ` (qarzimiz: ${formatUZS(s.balance)})` : ""}
             </option>
           ))}
         </select>
       </Field>
+
       {canPay && (
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={track} onChange={(e) => setTrack(e.target.checked)} className="w-4 h-4" /> To&apos;lovni kassadan hisoblash
-        </label>
-      )}
-      {track && (
-        <div className="grid grid-cols-2 gap-2.5 items-end">
-          <Field label="Hozir to'landi">
-            <NumInput value={paid ?? String(total)} onChange={(e) => setPaid(e.target.value)} />
-          </Field>
-          <div className="flex gap-2">
-            <Chip active={method === "CASH"} onClick={() => setMethod("CASH")}>
-              Naqd
-            </Chip>
-            <Chip active={method === "CARD"} onClick={() => setMethod("CARD")}>
-              Karta
-            </Chip>
+        <div className="space-y-2.5 p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-bold text-slate-700">Hisob-kitob turi</span>
+            {balance && (
+              <span className="text-[11px] text-slate-500">
+                Kassa: <b>{formatUZS(balance.cash_balance)}</b> · Karta: <b>{formatUZS(balance.card_balance)}</b>
+              </span>
+            )}
           </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {([
+              ["FULL", "To'liq to'lash"],
+              ["NASIYA", "Nasiya / Qisman"],
+              ["NONE", "Kassasiz"],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setPayMode(key)}
+                className={`py-2 px-2 rounded-xl text-xs font-bold border transition ${
+                  payMode === key ? "bg-brand-600 text-white border-brand-600 shadow-sm" : "bg-white text-slate-600 border-slate-200"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {payMode === "NASIYA" && (
+            <div className="space-y-2 pt-1">
+              <Field label="Hozir to'langan summa (0 bo'lsa to'liq nasiya)">
+                <NumInput value={partialPaid} onChange={(e) => setPartialPaid(e.target.value)} placeholder="0" />
+              </Field>
+            </div>
+          )}
+
+          {payMode !== "NONE" && (payMode === "FULL" || paidNum > 0) && (
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <span className="text-xs text-slate-600">Qaysi hisobdan chiqsin?</span>
+              <div className="flex gap-1.5">
+                <Chip active={method === "CASH"} onClick={() => setMethod("CASH")}>Naqd kassa</Chip>
+                <Chip active={method === "CARD"} onClick={() => setMethod("CARD")}>Karta / Hisob</Chip>
+              </div>
+            </div>
+          )}
+
+          {payMode === "NONE" && (
+            <p className="text-[11px] text-slate-500">
+              Pul kassadan yechilmaydi va ta&apos;minotchiga qarz yozilmaydi (faqat ombor qoldig&apos;i ko&apos;payadi).
+            </p>
+          )}
         </div>
       )}
+
       <Field label="Izoh">
-        <input value={note} onChange={(e) => setNote(e.target.value)} className={inputCls} />
+        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Masalan: Toshkent omboridan partiya #4" className={inputCls} />
       </Field>
-      <div className="flex justify-between text-sm">
-        <span>
-          Jami: <b>{formatUZS(total)}</b>
-        </span>
-        {track && paidNum < total && <span className="text-rose-600 font-semibold">Qarzga: {formatUZS(total - paidNum)}</span>}
+
+      <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-1 text-sm">
+        <div className="flex justify-between">
+          <span className="text-slate-500">Jami kirim:</span>
+          <b>{formatUZS(total)}</b>
+        </div>
+        {canPay && payMode !== "NONE" && (
+          <div className="flex justify-between text-xs">
+            <span className="text-slate-500">Hozir kassadan ({method === "CASH" ? "Naqd" : "Karta"}):</span>
+            <b className="text-emerald-700">{formatUZS(paidNum)}</b>
+          </div>
+        )}
+        {canPay && payMode === "NASIYA" && debtNum > 0 && (
+          <div className="flex justify-between text-xs font-bold text-rose-600 pt-1 border-t border-slate-200/70">
+            <span>Ta&apos;minotchiga qarzga yoziladi:</span>
+            <span>{formatUZS(debtNum)}</span>
+          </div>
+        )}
       </div>
+
       <Btn tone="green" disabled={busy || !lines.length} onClick={save}>
         {busy ? "Saqlanmoqda..." : "Omborga qo'shish"}
       </Btn>

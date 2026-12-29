@@ -118,6 +118,8 @@ class CreateShopWithOwnerSerializer(serializers.Serializer):
 
         default_units = [
             ("Dona", "dona"),
+            ("Juft", "juft"),
+            ("Komplekt", "komplekt"),
             ("Kilogramm", "kg"),
             ("Pachka", "pachka"),
             ("Quti", "quti"),

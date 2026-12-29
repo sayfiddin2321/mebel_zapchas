@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import type { LocalProduct } from "../lib/db";
-import { parseNum, round2 } from "../lib/util";
+import { matchesSearch, parseNum, round2 } from "../lib/util";
 import { Field, inputCls, NumInput, SearchBox } from "./ui";
 
 interface Row {
@@ -25,8 +25,9 @@ export function useItemLines(products: LocalProduct[], initial: LocalProduct | n
     return [{ ...r, product, unitId: conv?.from_unit ?? product.base_unit_id, multiplier: conv?.multiplier_to_base ?? 1, qtyNum: parseNum(r.qty), costNum: parseNum(r.cost) }];
   });
   const total = round2(lines.reduce((s, l) => s + l.qtyNum * l.costNum, 0));
-  const words = search.trim().toLowerCase();
-  const matches = words ? products.filter((p) => `${p.name} ${p.barcode}`.toLowerCase().includes(words) && !rows.some((r) => r.uuid === p.client_uuid)).slice(0, 6) : [];
+  const matches = search.trim()
+    ? products.filter((p) => matchesSearch(`${p.name} ${p.barcode} ${p.warehouse_location}`, search) && !rows.some((r) => r.uuid === p.client_uuid)).slice(0, 6)
+    : [];
   const patch = (uuid: string, value: Partial<Row>) => setRows(rows.map((r) => (r.uuid === uuid ? { ...r, ...value } : r)));
 
   const editor = (

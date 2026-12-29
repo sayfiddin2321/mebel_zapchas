@@ -57,18 +57,18 @@ export function Chip({ active, children, onClick }: { active: boolean; children:
 export function Sheet({ title, onClose, children }: { title: ReactNode; onClose: () => void; children: ReactNode }) {
   useBack(onClose);
   return (
-    <div className="fixed inset-0 z-50 bg-brand-950/50 flex items-end lg:items-center justify-center" onClick={onClose}>
+    <div className="fixed inset-0 z-50 bg-brand-950/50 flex items-end lg:items-center justify-center p-0 lg:p-4" onClick={onClose}>
       <div
         role="dialog"
         aria-modal="true"
         data-lenis-prevent
         onClick={(e) => e.stopPropagation()}
-        className="sheet w-full max-w-[540px] bg-white rounded-t-[28px] lg:rounded-[28px] px-5 pt-3 lg:pt-5 space-y-4 max-h-[94dvh] overflow-y-auto shadow-lift"
+        className="sheet w-full max-w-[540px] bg-white rounded-t-[28px] lg:rounded-[28px] px-4 sm:px-5 pt-3 lg:pt-5 space-y-4 max-h-[90dvh] overflow-y-auto overflow-x-hidden shadow-lift"
       >
         <div className="lg:hidden w-10 h-1 rounded-full bg-slate-200 mx-auto" />
         <div className="flex items-center justify-between gap-3">
-          <h3 className="text-xl font-bold text-slate-900 min-w-0 tracking-tight">{title}</h3>
-          <button type="button" aria-label="Yopish" onClick={onClose} className="p-2 rounded-full bg-slate-100 shrink-0">
+          <h3 className="text-lg sm:text-xl font-bold text-slate-900 min-w-0 tracking-tight">{title}</h3>
+          <button type="button" aria-label="Yopish" onClick={onClose} className="p-2 rounded-full bg-slate-100 hover:bg-slate-200 shrink-0 transition">
             <X className="w-4 h-4" />
           </button>
         </div>

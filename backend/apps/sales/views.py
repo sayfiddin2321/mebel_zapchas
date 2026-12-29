@@ -86,12 +86,37 @@ class SaleViewSet(TenantModelViewSet):
 
 
 class ExpenseViewSet(TenantModelViewSet):
-    http_method_names = ["get", "post", "delete", "head", "options"]
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]
     queryset = Expense.objects.select_related("created_by")
     serializer_class = ExpenseSerializer
     permission_classes = [make_employee_permission("can_manage_expenses", restrict_read=True)]
     filterset_fields = ["category", "payment_method"]
     search_fields = ["note"]
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        if self.request.user.role == "EMPLOYEE":
+            raise PermissionDenied("Xarajatni faqat do'kon egasi tahrirlay oladi.")
+        old = self.get_object()
+        reverse_cash(shop=old.shop, user=self.request.user, reference_id=f"EXP-{old.id}", note="Xarajat tahrirlandi")
+        exp = serializer.save()
+        from apps.sales.services import record_cash
+
+        record_cash(
+            shop=exp.shop,
+            user=self.request.user,
+            direction="OUT",
+            source="EXPENSE",
+            method=exp.payment_method,
+            amount=exp.amount,
+            reference_id=f"EXP-{exp.id}",
+            note=f"{exp.get_category_display()}: {exp.note}".strip(": "),
+            occurred_at=exp.occurred_at,
+        )
+        log_audit(
+            shop=exp.shop, user=self.request.user, action="UPDATE", entity_type="Expense", entity_id=exp.id,
+            summary=f"Xarajat tahrirlandi: {exp.get_category_display()} {exp.amount:g}",
+        )
 
     @transaction.atomic
     def perform_destroy(self, instance):

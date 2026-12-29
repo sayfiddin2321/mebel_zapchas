@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { db, type LocalSale } from "../lib/db";
 import { api } from "../lib/api";
 import { receiptNumber } from "../lib/receipt";
-import { formatUZS, localDate, localDateTime, parseNum } from "../lib/util";
+import { formatUZS, localDate, localDateTime, matchesSearch, parseNum } from "../lib/util";
 import { Btn, Chip, Empty, Field, inputCls, NumInput, ScreenHeader, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
 import ReceiptSheet from "../components/ReceiptSheet";
 
@@ -22,11 +22,10 @@ export default function SalesScreen({ onBack, onDataChanged, refreshTick }: { on
   }, [refreshTick]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
     return sales.filter(
       (s) =>
         (!day || localDate(s.sold_at) === day) &&
-        (!q || `${receiptNumber(s)} ${s.customer_name} ${s.customer_phone} ${s.items.map((i) => i.name).join(" ")}`.toLowerCase().includes(q))
+        matchesSearch(`${receiptNumber(s)} ${s.customer_name} ${s.customer_phone} ${s.items.map((i) => i.name).join(" ")}`, query)
     );
   }, [sales, query, day]);
   const { shown, more } = useLimited(filtered, query + day);

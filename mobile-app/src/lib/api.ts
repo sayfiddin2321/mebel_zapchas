@@ -20,8 +20,21 @@ export class ApiError extends Error {
   }
 }
 
+export function normalizeApiBase(raw: string): string {
+  let u = raw.trim().replace(/\/+$/, "");
+  if (!u) return getDefaultApiBase();
+  if (!/^https?:\/\//i.test(u)) {
+    const isLocal = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(u);
+    u = `${isLocal ? "http" : "https"}://${u}`;
+  }
+  if (!/\/api\/v1$/i.test(u)) {
+    u = u.endsWith("/api") ? `${u}/v1` : `${u}/api/v1`;
+  }
+  return u;
+}
+
 export const getApiBase = () => localStorage.getItem(KEYS.base) || getDefaultApiBase();
-export const setApiBase = (url: string) => localStorage.setItem(KEYS.base, url.trim().replace(/\/+$/, ""));
+export const setApiBase = (url: string) => localStorage.setItem(KEYS.base, normalizeApiBase(url));
 
 export function saveTokens(access: string, refresh?: string) {
   localStorage.setItem(KEYS.access, access);

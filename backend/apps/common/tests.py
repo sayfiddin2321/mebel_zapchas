@@ -353,22 +353,46 @@ class StockAndSupplierTests(BaseCase):
     def test_cash_flow_report_matches_cashbox(self):
         self.nasiya(paid="500")
         self.push(self.o, "expense_create", {"category": "RENT", "amount": 120, "payment_method": "CARD"})
-        self.o.post("/api/v1/hr/payroll-transactions/", {"employee": self.emp.id, "tx_type": "ADVANCE", "amount": 80, "year": timezone.localdate().year, "month": timezone.localdate().month}, format="json")
+        self.o.post("/api/v1/hr/payroll-transactions/", {"employee": self.emp.id, "tx_type": "ADVANCE", "amount": 80, "payment_method": "CARD", "year": timezone.localdate().year, "month": timezone.localdate().month}, format="json")
         flow = {r["source"]: r for r in self.o.get("/api/v1/reports/period/").data["cash_flow"]}
         self.assertEqual({k: (r["direction"], r["total"]) for k, r in flow.items()}, {"SALE": ("IN", 500.0), "EXPENSE": ("OUT", 120.0), "SALARY": ("OUT", 80.0)})
-        self.assertEqual((flow["EXPENSE"]["card"], self.cash()), (120.0, D(300)))
+        self.assertEqual((flow["EXPENSE"]["card"], flow["SALARY"]["card"], self.cash()), (120.0, 80.0, D(300)))
+        for exp_type in ("cashbox", "payroll", "full"):
+            resp = self.o.get(f"/api/v1/reports/export/?type={exp_type}&file_format=xlsx")
+            self.assertEqual(resp.status_code, 200, exp_type)
+            self.assertGreater(len(resp.content), 500)
+        csv_resp = self.o.get("/api/v1/reports/export/?type=cashbox&file_format=csv")
+        self.assertEqual(csv_resp.status_code, 200)
+        self.assertTrue(csv_resp.content.startswith(b"\xef\xbb\xbf"))
+        # Xarajatni tahrirlash kassa balansini to'g'ri qayta hisoblaydi
+        exp_id = self.o.get("/api/v1/sales/expenses/").data["results"][0]["id"]
+        patch_r = self.o.patch(f"/api/v1/sales/expenses/{exp_id}/", {"amount": 200, "payment_method": "CASH", "note": "Ijara yangi"}, format="json")
+        self.assertEqual(patch_r.status_code, 200)
+        self.assertEqual(self.cash(), D(220))  # 500 - 200(exp) - 80(salary) = 220
 
     def test_excel_import(self):
+        Unit.objects.create(shop=self.shop, name="Metr", short_name="m")
         self.assertEqual(self.o.get("/api/v1/inventory/products/import-template/").status_code, 200)
         wb = Workbook()
-        wb.active.append(["Nomi", "Shtrix-kod", "Kategoriya", "Birlik", "Sotish narxi", "Qoldiq"])
-        for row in (["Ruchka", 222.0, "Ruchkalar", "dona", 500, 12], ["Petlya", "111", "", "dona", 250, 999], ["Xato", "", "", "tonna", 1, 1]):
+        wb.active.append(["Наименование", "Штрих-код", "Категория", "Ед. изм.", "Цена продажи", "Остаток"])
+        for row in (
+            ["Ручка хром", 222.0, "Ручки", "шт", "12 500", 12],
+            ["Petlya", "111", "", "дона", 250, 999],
+            ["Направляющий", "333", "Механизм", "жуфт", 20000, 50],
+            ["Тандембокс", "444", "Механизм", "комплект", 480000, 10],
+            ["Кромка ПВХ", "555", "Кромка", "метр", 2500, 200],
+            ["Xato", "", "", "12345", 1, 1],
+        ):
             wb.active.append(row)
         buf = io.BytesIO()
         wb.save(buf)
         r = self.o.post("/api/v1/inventory/products/import-excel/", {"file": SimpleUploadedFile("a.xlsx", buf.getvalue())}, format="multipart")
-        self.assertEqual((r.status_code, r.data["created"], r.data["updated"], len(r.data["errors"])), (200, 1, 1, 1), r.data)
+        self.assertEqual((r.status_code, r.data["created"], r.data["updated"], len(r.data["errors"])), (200, 4, 1, 1), r.data)
         self.assertEqual(Product.objects.get(barcode="222").stock_qty, 12)
+        self.assertEqual(Product.objects.get(barcode="222").sell_price, D("12500.00"))
+        self.assertEqual(Product.objects.get(barcode="333").base_unit.short_name, "juft")
+        self.assertEqual(Product.objects.get(barcode="444").base_unit.short_name, "komplekt")
+        self.assertEqual(Product.objects.get(barcode="555").base_unit.short_name, "m")
         self.assertEqual(self.stock(), 100)
         bad = self.o.post("/api/v1/inventory/products/import-excel/", {"file": SimpleUploadedFile("a.xlsx", b"nope")}, format="multipart")
         self.assertEqual(bad.status_code, 400)

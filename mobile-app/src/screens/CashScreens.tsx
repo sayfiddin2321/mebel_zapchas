@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
+import { FileDown } from "lucide-react";
 import { db, enqueueOp, makeUuid, type LocalExpense, type LocalShift, type SyncQueueOp } from "../lib/db";
-import { api } from "../lib/api";
-import { discardOp, retryFailed, type AuthUser } from "../lib/sync";
+import { api, apiRaw, type Page } from "../lib/api";
+import { can, discardOp, retryFailed, type AuthUser } from "../lib/sync";
+import { saveBlob } from "../lib/files";
 import { formatUZS, localDateTime, parseNum, round2 } from "../lib/util";
-import { Btn, cardCls, Chip, confirmAsk, Empty, Field, inputCls, NumInput, ScreenHeader, toast, toastError, useBusy } from "../components/ui";
+import { Btn, cardCls, Chip, confirmAsk, Empty, Field, inputCls, NumInput, ScreenHeader, Sheet, toast, toastError, useBusy } from "../components/ui";
 
 export interface PageProps {
   user: AuthUser;
@@ -13,21 +15,46 @@ export interface PageProps {
 }
 
 const EXPENSES: Record<string, string> = { RENT: "Ijara", TRANSPORT: "Transport", UTILITIES: "Kommunal", FOOD: "Ovqat", OTHER: "Boshqa", SALARY: "Ish haqi" };
+const CASH_SOURCES: Record<string, string> = {
+  SALE: "Savdo",
+  DEBT_PAYMENT: "Nasiya to'lovi",
+  EXPENSE: "Xarajat",
+  SALARY: "Oylik / Avans",
+  SUPPLIER: "Ta'minotchi",
+  RETURN: "Qaytarish",
+  MANUAL: "Kassa amali",
+};
 
-/** Xarajatlar va qo'lda kassa kirim-chiqimi */
+interface CashTx {
+  id: number;
+  direction: "IN" | "OUT";
+  source: string;
+  payment_method: "CASH" | "CARD";
+  amount: string;
+  note: string;
+  occurred_at: string;
+  created_by_name?: string;
+}
+
+/** Xarajatlar, qo'lda pul qo'shish/olish va to'liq kassa harakatlari jurnali */
 export function CashScreen({ user, onBack, onDataChanged, refreshTick }: PageProps) {
   const [mode, setMode] = useState<"EXPENSE" | "IN" | "OUT">("EXPENSE");
+  const [listTab, setListTab] = useState<"ledger" | "expenses">("ledger");
+  const [dirFilter, setDirFilter] = useState<"ALL" | "IN" | "OUT">("ALL");
   const [category, setCategory] = useState("OTHER");
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState<"CASH" | "CARD">("CASH");
   const [note, setNote] = useState("");
   const [rows, setRows] = useState<LocalExpense[]>([]);
-  const [balance, setBalance] = useState<{ cash_balance: number; card_balance: number } | null>(null);
+  const [editingExp, setEditingExp] = useState<LocalExpense | null>(null);
+  const [ledger, setLedger] = useState<CashTx[]>([]);
+  const [balance, setBalance] = useState<{ cash_balance: number; card_balance: number; total_balance?: number } | null>(null);
   const { busy, run } = useBusy();
 
   useEffect(() => {
-    db.expenses.orderBy("occurred_at").reverse().limit(50).toArray().then(setRows);
-    api<{ cash_balance: number; card_balance: number }>("/sales/cashbox/balance/").then(setBalance).catch(() => setBalance(null));
+    db.expenses.orderBy("occurred_at").reverse().limit(100).toArray().then(setRows);
+    api<{ cash_balance: number; card_balance: number; total_balance?: number }>("/sales/cashbox/balance/").then(setBalance).catch(() => setBalance(null));
+    api<Page<CashTx>>("/sales/cashbox/?page_size=100").then((r) => setLedger(r.results || [])).catch(() => undefined);
   }, [refreshTick]);
 
   const save = () =>
@@ -47,7 +74,7 @@ export function CashScreen({ user, onBack, onDataChanged, refreshTick }: PagePro
       });
       setAmount("");
       setNote("");
-      toast("Saqlandi");
+      toast(mode === "IN" ? "Kassaga pul qo'shildi" : mode === "OUT" ? "Kassadan pul olindi" : "Xarajat saqlandi");
       onDataChanged();
     });
 
@@ -60,49 +87,182 @@ export function CashScreen({ user, onBack, onDataChanged, refreshTick }: PagePro
     });
   };
 
+  const exportCash = () =>
+    run(async () => {
+      const res = await apiRaw("/reports/export/?type=cashbox&file_format=xlsx");
+      saveBlob(await res.blob(), "kassa_pul_harakatlari.xlsx");
+      toast("Kassa hisoboti Excelga yuklandi");
+    });
+
+  const totalBal = balance ? (balance.total_balance ?? balance.cash_balance + balance.card_balance) : 0;
+  const shownLedger = ledger.filter((t) => dirFilter === "ALL" || t.direction === dirFilter);
+
   return (
     <div className="p-4 pt-1 pb-32 space-y-3 lg:max-w-3xl">
-      <ScreenHeader title="Kirim-chiqim va kassa" onBack={onBack} />
+      <ScreenHeader title="Kirim-chiqim va kassa" onBack={onBack}>
+        {can(user, "can_view_reports") && (
+          <Btn small tone="gray" disabled={busy} onClick={exportCash}>
+            <FileDown className="w-4 h-4" /> Excel
+          </Btn>
+        )}
+      </ScreenHeader>
       {balance && (
-        <div className="grid grid-cols-2 gap-3">
-          <Stat label="Naqd kassa" value={formatUZS(balance.cash_balance)} />
-          <Stat label="Karta" value={formatUZS(balance.card_balance)} />
+        <div className="grid grid-cols-3 gap-2.5">
+          <Stat label="Jami kassa" value={formatUZS(totalBal)} tone="text-brand-800" />
+          <Stat label="Naqd kassa" value={formatUZS(balance.cash_balance)} tone="text-emerald-700" />
+          <Stat label="Karta / Hisob" value={formatUZS(balance.card_balance)} tone="text-sky-700" />
         </div>
       )}
       <div className={`${cardCls} space-y-3`}>
         <div className="flex flex-wrap gap-2">
           <Chip active={mode === "EXPENSE"} onClick={() => setMode("EXPENSE")}>Xarajat</Chip>
-          <Chip active={mode === "IN"} onClick={() => setMode("IN")}>Kassaga pul qo&apos;yish</Chip>
-          <Chip active={mode === "OUT"} onClick={() => setMode("OUT")}>Kassadan pul olish</Chip>
+          <Chip active={mode === "IN"} onClick={() => setMode("IN")}>+ Kassaga pul qo&apos;shish</Chip>
+          <Chip active={mode === "OUT"} onClick={() => setMode("OUT")}>− Kassadan pul olish</Chip>
         </div>
         {mode === "EXPENSE" && (
-          <Field label="Turi">
+          <Field label="Xarajat turi">
             <select value={category} onChange={(e) => setCategory(e.target.value)} className={inputCls}>
               {["RENT", "TRANSPORT", "UTILITIES", "FOOD", "OTHER"].map((k) => <option key={k} value={k}>{EXPENSES[k]}</option>)}
             </select>
           </Field>
         )}
-        <Field label="Summa"><NumInput value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
-        <Field label="Izoh"><input value={note} onChange={(e) => setNote(e.target.value)} className={inputCls} /></Field>
+        <Field label="Summa (so'm)"><NumInput value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" /></Field>
+        <Field label={mode === "EXPENSE" ? "Izoh (ixtiyoriy)" : "Izoh (majburiy — nima uchun?)"}>
+          <input
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder={mode === "IN" ? "Masalan: Do'kon egasi kassa to'ldirdi" : mode === "OUT" ? "Masalan: Egasi foyda oldi" : "Masalan: Ijara to'lovi"}
+            className={inputCls}
+          />
+        </Field>
         <div className="flex gap-2">
           <Chip active={method === "CASH"} onClick={() => setMethod("CASH")}>Naqd</Chip>
           <Chip active={method === "CARD"} onClick={() => setMethod("CARD")}>Karta</Chip>
         </div>
-        <Btn disabled={busy} onClick={save}>Saqlash</Btn>
+        <Btn tone={mode === "IN" ? "green" : "blue"} disabled={busy} onClick={save}>
+          {mode === "IN" ? "Kassaga qo'shish" : mode === "OUT" ? "Kassadan olish" : "Xarajatni saqlash"}
+        </Btn>
       </div>
-      {rows.map((e) => (
-        <div key={e.client_uuid} className={`${cardCls} flex items-center justify-between gap-3 !py-3`}>
-          <div className="min-w-0">
-            <div className="text-sm font-semibold">{EXPENSES[e.category] ?? e.category}</div>
-            <div className="text-xs text-slate-500 truncate">{localDateTime(e.occurred_at)} {e.note && `· ${e.note}`}</div>
-          </div>
-          <div className="text-right shrink-0">
-            <div className="text-sm font-bold text-rose-600">-{formatUZS(e.amount)}</div>
-            {e.id && user.role === "SHOP_OWNER" && <button type="button" onClick={() => cancel(e)} className="text-xs text-slate-400 underline">Bekor qilish</button>}
-          </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div className="flex gap-2">
+          <Chip active={listTab === "ledger"} onClick={() => setListTab("ledger")}>
+            Barcha pul harakatlari ({ledger.length})
+          </Chip>
+          <Chip active={listTab === "expenses"} onClick={() => setListTab("expenses")}>
+            Xarajatlar ({rows.length})
+          </Chip>
         </div>
-      ))}
+        {listTab === "ledger" && (
+          <div className="flex gap-1.5">
+            {(["ALL", "IN", "OUT"] as const).map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => setDirFilter(d)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold border ${dirFilter === d ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-600 border-slate-200"}`}
+              >
+                {d === "ALL" ? "Hammasi" : d === "IN" ? "Kirim (+)" : "Chiqim (−)"}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {listTab === "ledger" ? (
+        shownLedger.length === 0 ? (
+          <Empty>Hali pul harakati yo&apos;q (yoki internet kerak)</Empty>
+        ) : (
+          shownLedger.map((t) => {
+            const isIn = t.direction === "IN";
+            return (
+              <div key={t.id} className={`${cardCls} flex items-center justify-between gap-3 !py-3`}>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-sm font-semibold text-slate-900">{CASH_SOURCES[t.source] ?? t.source}</span>
+                    <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-[10px] font-semibold text-slate-600">
+                      {t.payment_method === "CARD" ? "Karta" : "Naqd"}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-500 truncate mt-0.5">
+                    {localDateTime(t.occurred_at)}{t.note && ` · ${t.note}`}
+                  </div>
+                </div>
+                <div className={`text-right shrink-0 text-sm font-bold tabular-nums ${isIn ? "text-emerald-700" : "text-rose-600"}`}>
+                  {isIn ? "+" : "−"}{formatUZS(Number(t.amount))}
+                </div>
+              </div>
+            );
+          })
+        )
+      ) : rows.length === 0 ? (
+        <Empty>Xarajatlar yo&apos;q</Empty>
+      ) : (
+        rows.map((e) => (
+          <div key={e.client_uuid} className={`${cardCls} flex items-center justify-between gap-3 !py-3`}>
+            <div className="min-w-0">
+              <div className="text-sm font-semibold">{EXPENSES[e.category] ?? e.category}</div>
+              <div className="text-xs text-slate-500 truncate">{localDateTime(e.occurred_at)} {e.note && `· ${e.note}`}</div>
+            </div>
+            <div className="text-right shrink-0">
+              <div className="text-sm font-bold text-rose-600">−{formatUZS(e.amount)}</div>
+              {e.id && user.role === "SHOP_OWNER" && (
+                <div className="flex gap-2 justify-end mt-0.5">
+                  <button type="button" onClick={() => setEditingExp(e)} className="text-xs text-brand-700 underline">Tahrirlash</button>
+                  <button type="button" onClick={() => cancel(e)} className="text-xs text-slate-400 underline">Bekor qilish</button>
+                </div>
+              )}
+            </div>
+          </div>
+        ))
+      )}
+      {editingExp && (
+        <ExpenseEditSheet
+          expense={editingExp}
+          onClose={() => setEditingExp(null)}
+          onDone={() => {
+            setEditingExp(null);
+            onDataChanged();
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+function ExpenseEditSheet({ expense, onClose, onDone }: { expense: LocalExpense; onClose: () => void; onDone: () => void }) {
+  const [category, setCategory] = useState(expense.category);
+  const [amount, setAmount] = useState(String(expense.amount));
+  const [method, setMethod] = useState<"CASH" | "CARD">(expense.payment_method === "CARD" ? "CARD" : "CASH");
+  const [note, setNote] = useState(expense.note || "");
+  const { busy, run } = useBusy();
+
+  const save = () =>
+    run(async () => {
+      const sum = round2(parseNum(amount));
+      if (sum <= 0) throw new Error("Summa 0 dan katta bo'lsin");
+      await api(`/sales/expenses/${expense.id}/`, "PATCH", { category, amount: sum, payment_method: method, note: note.trim() });
+      toast("Xarajat yangilandi");
+      onDone();
+    });
+
+  return (
+    <Sheet title="Xarajatni tahrirlash" onClose={onClose}>
+      <Field label="Xarajat turi">
+        <select value={category} onChange={(e) => setCategory(e.target.value)} className={inputCls}>
+          {["RENT", "TRANSPORT", "UTILITIES", "FOOD", "OTHER"].map((k) => (
+            <option key={k} value={k}>{EXPENSES[k]}</option>
+          ))}
+        </select>
+      </Field>
+      <Field label="Summa (so'm)"><NumInput value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
+      <Field label="Izoh"><input value={note} onChange={(e) => setNote(e.target.value)} className={inputCls} /></Field>
+      <div className="flex gap-2">
+        <Chip active={method === "CASH"} onClick={() => setMethod("CASH")}>Naqd</Chip>
+        <Chip active={method === "CARD"} onClick={() => setMethod("CARD")}>Karta</Chip>
+      </div>
+      <Btn disabled={busy} onClick={save}>{busy ? "Saqlanmoqda..." : "Saqlash"}</Btn>
+    </Sheet>
   );
 }
 

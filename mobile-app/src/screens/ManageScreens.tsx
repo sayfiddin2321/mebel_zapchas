@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import { Undo2 } from "lucide-react";
+import { FileDown, FileSpreadsheet, Undo2 } from "lucide-react";
 import { useItemLines } from "../components/ItemLines";
 import { db, makeUuid, type LocalCustomer, type LocalProduct, type LocalSupplier } from "../lib/db";
-import { api, type Page } from "../lib/api";
+import { api, apiRaw, getApiBase, normalizeApiBase, setApiBase, type Page } from "../lib/api";
 import { can, type AuthUser, type Permission } from "../lib/sync";
-import { addDays, formatUZS, localDate, localDateTime, localTime, parseNum } from "../lib/util";
-import { Avatar, Btn, cardCls, Chip, confirmAsk, Empty, Field, inputCls, NumInput, ScreenHeader, SearchBox, Sheet, toast, toastError, useBusy, useLimited } from "../components/ui";
+import { saveBlob } from "../lib/files";
+import { addDays, formatUZS, localDate, localDateTime, localTime, matchesSearch, parseNum } from "../lib/util";
+import { ask, Avatar, Btn, cardCls, Chip, confirmAsk, Empty, Field, inputCls, NumInput, ScreenHeader, SearchBox, Sheet, toast, toastError, useBusy, useLimited } from "../components/ui";
 import { Stat, type PageProps } from "./CashScreens";
 
 /* ---------------- Mijozlar ---------------- */
@@ -14,7 +15,7 @@ export function CustomersScreen({ user, onBack, onDataChanged, refreshTick }: Pa
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<LocalCustomer | "new" | null>(null);
   useEffect(() => { db.customers.orderBy("full_name").toArray().then(setRows); }, [refreshTick]);
-  const filtered = rows.filter((c) => `${c.full_name} ${c.phone}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const filtered = rows.filter((c) => matchesSearch(`${c.full_name} ${c.phone} ${c.address}`, query));
   const { shown, more } = useLimited(filtered, query);
   return (
     <div className="p-4 pt-1 pb-32 space-y-3">
@@ -80,16 +81,19 @@ interface SupplierHistory {
 
 export function SuppliersScreen({ user, onBack, onDataChanged, refreshTick }: PageProps) {
   const [rows, setRows] = useState<LocalSupplier[]>([]);
+  const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<LocalSupplier | "new" | null>(null);
   useEffect(() => { db.suppliers.orderBy("name").toArray().then(setRows); }, [refreshTick]);
+  const filtered = rows.filter((s) => matchesSearch(`${s.name} ${s.phone} ${s.company}`, query));
   const total = rows.reduce((s, r) => s + Math.max(0, r.balance), 0);
   return (
     <div className="p-4 pt-1 pb-32 space-y-3">
       <ScreenHeader title="Ta'minotchilar" onBack={onBack}><Btn small onClick={() => setSelected("new")}>+ Yangi</Btn></ScreenHeader>
       <Stat label="Ta'minotchilarga jami qarzimiz" value={formatUZS(total)} tone={total > 0 ? "text-rose-600" : ""} />
-      {rows.length === 0 && <Empty>Ta&apos;minotchi yo&apos;q</Empty>}
+      <SearchBox value={query} onChange={setQuery} placeholder="Ta'minotchi nomi, telefon yoki kompaniya..." />
+      {filtered.length === 0 && <Empty>Ta&apos;minotchi topilmadi</Empty>}
       <div className="grid gap-2 lg:grid-cols-2">
-        {rows.map((s) => (
+        {filtered.map((s) => (
           <button key={s.client_uuid} type="button" onClick={() => setSelected(s)} className={`${cardCls} !py-3 text-left flex justify-between gap-3 text-sm`}>
             <span><b>{s.name}</b><span className="block text-xs text-slate-500">{s.phone}</span></span>
             <b className={`text-right ${s.balance > 0 ? "text-rose-600" : "text-emerald-700"}`}>{s.balance > 0 ? formatUZS(s.balance) : s.balance < 0 ? <>{formatUZS(-s.balance)}<span className="block text-xs font-medium">bizga qarzi</span></> : "Qarz yo'q"}</b>
@@ -233,6 +237,7 @@ function SupplierReturnSheet({ user, supplier, onClose, onDone }: { user: AuthUs
 interface Staff extends AuthUser { is_active: boolean }
 interface Profile { id: number; user: number; position: string; salary_type: string; base_salary: string; work_start_time: string; work_end_time: string }
 interface PayrollRow { employee_id: number; full_name: string; days_present: number; late_days: number; worked_hours: number; earned: number; bonuses: number; fines: number; advances: number; paid: number; remaining_salary: number }
+interface PayrollTxRow { id: number; employee_name: string; tx_type: string; amount: string; year: number; month: number; note: string; created_at: string }
 interface AttendanceRow { id: number; employee_name: string; date: string; check_in: string | null; check_out: string | null; late_minutes: number; is_approved: boolean }
 
 const PERMS: Array<[Permission, string]> = [
@@ -247,6 +252,7 @@ export function StaffScreen({ onBack, refreshTick, user, onDataChanged }: PagePr
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRow[]>([]);
   const [payroll, setPayroll] = useState<PayrollRow[]>([]);
+  const [payrollTxs, setPayrollTxs] = useState<PayrollTxRow[]>([]);
   const [month, setMonth] = useState(localDate().slice(0, 7));
   const [editing, setEditing] = useState<Staff | "new" | null>(null);
   const [paying, setPaying] = useState<PayrollRow | null>(null);
@@ -255,14 +261,18 @@ export function StaffScreen({ onBack, refreshTick, user, onDataChanged }: PagePr
   const load = useCallback(async () => {
     try {
       const [year, mon] = month.split("-").map(Number);
-      const [s, p, a, pay] = await Promise.all([
-        api<Page<Staff>>("/auth/staff/"), api<Page<Profile>>("/hr/profiles/"), api<Page<AttendanceRow>>("/hr/attendance/"),
+      const [s, p, a, pay, txs] = await Promise.all([
+        api<Page<Staff>>("/auth/staff/"),
+        api<Page<Profile>>("/hr/profiles/"),
+        api<Page<AttendanceRow>>("/hr/attendance/"),
         api<{ employees: PayrollRow[] }>(`/hr/payroll-summary/?year=${year}&month=${mon}`),
+        api<Page<PayrollTxRow>>(`/hr/payroll-transactions/?year=${year}&month=${mon}`),
       ]);
       setStaff(s.results.filter((x) => x.role === "EMPLOYEE"));
       setProfiles(p.results);
       setAttendance(a.results);
       setPayroll(pay.employees);
+      setPayrollTxs(txs.results || []);
     } catch (err) {
       toastError(err);
     }
@@ -270,10 +280,32 @@ export function StaffScreen({ onBack, refreshTick, user, onDataChanged }: PagePr
   useEffect(() => void load(), [load, refreshTick]);
 
   const approve = (id: number) => run(async () => { await api(`/hr/attendance/${id}/approve/`, "POST", {}); await load(); });
+  const cancelTx = async (tx: PayrollTxRow) => {
+    if (!(await confirmAsk("Oylik yozuvi bekor qilinsinmi?", `${tx.employee_name}: ${formatUZS(Number(tx.amount))} qaytariladi.`))) return;
+    run(async () => {
+      await api(`/hr/payroll-transactions/${tx.id}/`, "DELETE");
+      toast("Bekor qilindi");
+      await load();
+      onDataChanged();
+    });
+  };
+  const exportPayroll = () =>
+    run(async () => {
+      const res = await apiRaw("/reports/export/?type=payroll&file_format=xlsx");
+      saveBlob(await res.blob(), `oyliklar_${month}.xlsx`);
+      toast("Oyliklar Excelga yuklandi");
+    });
 
   return (
     <div className="p-4 pt-1 pb-32 space-y-3 lg:max-w-4xl">
-      <ScreenHeader title="Xodimlar" onBack={onBack}>{tab === "staff" && <Btn small onClick={() => setEditing("new")}>+ Yangi</Btn>}</ScreenHeader>
+      <ScreenHeader title="Xodimlar" onBack={onBack}>
+        {tab === "staff" && <Btn small onClick={() => setEditing("new")}>+ Yangi</Btn>}
+        {tab === "payroll" && (
+          <Btn small tone="gray" disabled={busy} onClick={exportPayroll}>
+            <FileDown className="w-4 h-4" /> Excel
+          </Btn>
+        )}
+      </ScreenHeader>
       <div className="flex gap-2">
         <Chip active={tab === "staff"} onClick={() => setTab("staff")}>Ro&apos;yxat</Chip>
         <Chip active={tab === "attendance"} onClick={() => setTab("attendance")}>Davomat</Chip>
@@ -314,6 +346,23 @@ export function StaffScreen({ onBack, refreshTick, user, onDataChanged }: PagePr
               <Btn small onClick={() => setPaying(p)}>Pul berish, bonus, jarima</Btn>
             </div>
           ))}
+          {payrollTxs.length > 0 && (
+            <div className={`${cardCls} space-y-2`}>
+              <div className="text-sm font-bold">Shu oydagi oylik va avanslar tarixi</div>
+              {payrollTxs.map((tx) => (
+                <div key={tx.id} className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-100 last:border-0 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-900">{tx.employee_name} · {TX[tx.tx_type] ?? tx.tx_type}</div>
+                    <div className="text-slate-500 truncate">{localDateTime(tx.created_at)}{tx.note && ` · ${tx.note}`}</div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-bold text-slate-900">{formatUZS(Number(tx.amount))}</div>
+                    <button type="button" onClick={() => cancelTx(tx)} className="text-[11px] text-rose-500 underline">Bekor qilish</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </>
       )}
       {editing && (
@@ -325,7 +374,7 @@ export function StaffScreen({ onBack, refreshTick, user, onDataChanged }: PagePr
         />
       )}
       {paying && <PayrollSheet row={paying} month={month} onClose={() => setPaying(null)} onDone={() => { setPaying(null); void load(); onDataChanged(); }} />}
-      <p className="text-xs text-slate-400">{user.shop_name}: oylik va avans kassadan naqd chiqim sifatida yoziladi.</p>
+      <p className="text-xs text-slate-400">{user.shop_name}: oylik va avans tanlangan kassadan (Naqd yoki Karta) chiqim sifatida yoziladi.</p>
     </div>
   );
 }
@@ -390,12 +439,22 @@ const TX: Record<string, string> = { ADVANCE: "Avans", SALARY_PAYMENT: "Oylik to
 
 function PayrollSheet({ row, month, onClose, onDone }: { row: PayrollRow; month: string; onClose: () => void; onDone: () => void }) {
   const [type, setType] = useState("ADVANCE");
+  const [method, setMethod] = useState<"CASH" | "CARD">("CASH");
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
   const { busy, run } = useBusy();
   const [year, mon] = month.split("-").map(Number);
+  const isPayout = type === "ADVANCE" || type === "SALARY_PAYMENT";
   const save = () => run(async () => {
-    await api("/hr/payroll-transactions/", "POST", { employee: row.employee_id, tx_type: type, amount: parseNum(amount), year, month: mon, note });
+    await api("/hr/payroll-transactions/", "POST", {
+      employee: row.employee_id,
+      tx_type: type,
+      amount: parseNum(amount),
+      year,
+      month: mon,
+      note,
+      ...(isPayout ? { payment_method: method } : {}),
+    });
     toast(`${TX[type]} yozildi`);
     onDone();
   });
@@ -403,6 +462,15 @@ function PayrollSheet({ row, month, onClose, onDone }: { row: PayrollRow; month:
     <Sheet title={row.full_name} onClose={onClose}>
       <div className="text-sm">Qolgan oylik: <b>{formatUZS(row.remaining_salary)}</b></div>
       <div className="flex flex-wrap gap-2">{Object.entries(TX).map(([k, l]) => <Chip key={k} active={type === k} onClick={() => setType(k)}>{l}</Chip>)}</div>
+      {isPayout && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-slate-600">Qaysi kassadan beriladi?</span>
+          <div className="flex gap-1.5">
+            <Chip active={method === "CASH"} onClick={() => setMethod("CASH")}>Naqd</Chip>
+            <Chip active={method === "CARD"} onClick={() => setMethod("CARD")}>Karta</Chip>
+          </div>
+        </div>
+      )}
       <Field label="Summa"><NumInput value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
       <Field label="Izoh"><input value={note} onChange={(e) => setNote(e.target.value)} className={inputCls} /></Field>
       <Btn disabled={busy || parseNum(amount) <= 0} onClick={save}>Saqlash</Btn>
@@ -426,9 +494,26 @@ export function ReportsScreen({ onBack, refreshTick }: PageProps) {
   const today = localDate();
   const [range, setRange] = useState<[string, string]>([`${today.slice(0, 8)}01`, today]);
   const [data, setData] = useState<Report | null>(null);
+  const [balance, setBalance] = useState<{ cash_balance: number; card_balance: number; total_balance?: number } | null>(null);
+  const { busy, run } = useBusy();
   useEffect(() => {
     api<Report>(`/reports/period/?start_date=${range[0]}&end_date=${range[1]}`).then(setData).catch(toastError);
+    api<{ cash_balance: number; card_balance: number; total_balance?: number }>("/sales/cashbox/balance/").then(setBalance).catch(() => setBalance(null));
   }, [range, refreshTick]);
+
+  const downloadExport = (type: string, label: string, fmt: "xlsx" | "csv" = "xlsx") =>
+    run(async () => {
+      const qs = new URLSearchParams({ type, file_format: fmt });
+      if (type !== "products") {
+        qs.set("start_date", range[0]);
+        qs.set("end_date", range[1]);
+      }
+      const res = await apiRaw(`/reports/export/?${qs.toString()}`);
+      const filename = type === "full" ? `toliq_hisobot_${range[0]}_${range[1]}.${fmt}` : `${type}_${range[0]}_${range[1]}.${fmt}`;
+      saveBlob(await res.blob(), filename);
+      toast(`${label} yuklandi`);
+    });
+
   const presets: Array<[string, [string, string]]> = [["Bugun", [today, today]], ["7 kun", [addDays(-6), today]], ["Shu oy", [`${today.slice(0, 8)}01`, today]], ["30 kun", [addDays(-29), today]]];
   const max = Math.max(1, ...(data?.daily.map((d) => d.total) ?? []));
   const line = (label: string, value: number, strong = false) => (
@@ -449,14 +534,59 @@ export function ReportsScreen({ onBack, refreshTick }: PageProps) {
       </div>
     );
   };
+  const exports: Array<[string, string]> = [
+    ["cashbox", "Kassa (pul harakati)"],
+    ["sales", "Savdolar"],
+    ["stock_in", "Kirimlar"],
+    ["debts", "Nasiyalar"],
+    ["expenses", "Xarajatlar"],
+    ["payroll", "Oyliklar"],
+    ["products", "Ombor qoldig'i"],
+  ];
+
   return (
     <div className="p-4 pt-1 pb-32 space-y-3">
-      <ScreenHeader title="Hisobotlar" onBack={onBack} />
+      <ScreenHeader title="Hisobotlar" onBack={onBack}>
+        <Btn small tone="green" disabled={busy} onClick={() => downloadExport("full", "To'liq hisobot")}>
+          <FileSpreadsheet className="w-4 h-4" /> To&apos;liq Excel
+        </Btn>
+      </ScreenHeader>
       <div className="flex flex-wrap gap-2">
         {presets.map(([label, r]) => <Chip key={label} active={range[0] === r[0] && range[1] === r[1]} onClick={() => setRange(r)}>{label}</Chip>)}
         <input aria-label="Boshlanish sanasi" type="date" value={range[0]} max={range[1]} onChange={(e) => e.target.value && setRange([e.target.value, range[1]])} className={`${inputCls} !w-auto`} />
         <input aria-label="Tugash sanasi" type="date" value={range[1]} min={range[0]} onChange={(e) => e.target.value && setRange([range[0], e.target.value])} className={`${inputCls} !w-auto`} />
       </div>
+
+      {balance && (
+        <div className="grid grid-cols-3 gap-2.5">
+          <Stat label="Joriy jami kassa" value={formatUZS(balance.total_balance ?? balance.cash_balance + balance.card_balance)} tone="text-brand-800" />
+          <Stat label="Naqd kassa" value={formatUZS(balance.cash_balance)} tone="text-emerald-700" />
+          <Stat label="Karta / Hisob" value={formatUZS(balance.card_balance)} tone="text-sky-700" />
+        </div>
+      )}
+
+      <div className={`${cardCls} space-y-2.5`}>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="text-sm font-bold text-slate-900">Excel eksport ({range[0]} — {range[1]})</div>
+          <Btn small tone="blue" disabled={busy} onClick={() => downloadExport("full", "To'liq hisobot")}>
+            <FileSpreadsheet className="w-4 h-4" /> Barchasi bitta Excelda (.xlsx)
+          </Btn>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {exports.map(([type, label]) => (
+            <button
+              key={type}
+              type="button"
+              disabled={busy}
+              onClick={() => downloadExport(type, label)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 transition disabled:opacity-50"
+            >
+              <FileDown className="w-3.5 h-3.5 text-brand-700" /> {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {!data ? <Empty>Yuklanmoqda... (internet kerak)</Empty> : (
         <>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -518,11 +648,21 @@ interface AuditRow { id: number; user_name: string; action: string; summary: str
 export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
   const [form, setForm] = useState<ShopSettings | null>(null);
   const [audit, setAudit] = useState<AuditRow[]>([]);
+  const [categories, setCategories] = useState<Array<{ id: number; name: string }>>([]);
+  const [units, setUnits] = useState<Array<{ id: number; name: string; short_name: string }>>([]);
+  const [newCat, setNewCat] = useState("");
+  const [newUnit, setNewUnit] = useState({ name: "", short_name: "" });
+  const [serverUrl, setServerUrl] = useState(() => getApiBase());
   const { busy, run } = useBusy();
+  const loadMeta = useCallback(() => {
+    api<Page<{ id: number; name: string }>>("/inventory/categories/").then((r) => setCategories(r.results || [])).catch(() => undefined);
+    api<Page<{ id: number; name: string; short_name: string }>>("/inventory/units/").then((r) => setUnits(r.results || [])).catch(() => undefined);
+  }, []);
   useEffect(() => {
     api<ShopSettings>("/shops/my-shop/").then(setForm).catch(toastError);
     api<Page<AuditRow>>("/audit/").then((r) => setAudit(r.results.filter((a) => a.action !== "SYNC"))).catch(() => undefined);
-  }, []);
+    loadMeta();
+  }, [loadMeta]);
   if (!form) return <div className="p-4"><ScreenHeader title="Do'kon sozlamalari" onBack={onBack} /></div>;
   const text = (key: "name" | "phone" | "address" | "receipt_footer", label: string) => (
     <Field label={label}><input value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} className={inputCls} /></Field>
@@ -539,6 +679,39 @@ export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
     );
     onDataChanged();
   });
+  const addCategory = () => run(async () => {
+    if (!newCat.trim()) return;
+    await api("/inventory/categories/", "POST", { name: newCat.trim() });
+    setNewCat("");
+    loadMeta();
+    onDataChanged();
+    toast("Kategoriya qo'shildi");
+  });
+  const renameCategory = async (c: { id: number; name: string }) => {
+    const next = await ask({ title: "Kategoriya nomini o'zgartirish", label: "Yangi nom", initial: c.name, ok: "Saqlash", danger: false });
+    if (!next || next.trim() === c.name) return;
+    run(async () => {
+      await api(`/inventory/categories/${c.id}/`, "PATCH", { name: next.trim() });
+      loadMeta();
+      onDataChanged();
+      toast("Kategoriya yangilandi");
+    });
+  };
+  const addUnit = () => run(async () => {
+    if (!newUnit.name.trim() || !newUnit.short_name.trim()) throw new Error("Birlik nomi va qisqartmasini kiriting");
+    await api("/inventory/units/", "POST", { name: newUnit.name.trim(), short_name: newUnit.short_name.trim().toLowerCase() });
+    setNewUnit({ name: "", short_name: "" });
+    loadMeta();
+    onDataChanged();
+    toast("O'lchov birligi qo'shildi");
+  });
+  const saveServer = () => {
+    const normalized = normalizeApiBase(serverUrl);
+    setApiBase(normalized);
+    setServerUrl(normalized);
+    toast(`Server manzili saqlandi: ${normalized}`);
+    onDataChanged();
+  };
   return (
     <div className="p-4 pt-1 pb-32 space-y-3 lg:max-w-3xl">
       <ScreenHeader title="Do'kon sozlamalari" onBack={onBack} />
@@ -561,6 +734,47 @@ export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
         <label className="flex items-center gap-2.5 text-sm"><input type="checkbox" className="w-4 h-4" checked={form.allow_negative_stock} onChange={(e) => setForm({ ...form, allow_negative_stock: e.target.checked })} /> Qoldiq yetmasa ham sotishga ruxsat</label>
         <Btn disabled={busy} onClick={save}>Saqlash</Btn>
       </div>
+
+      <div className={`${cardCls} space-y-2.5`}>
+        <div className="text-sm font-bold">Kategoriyalar ({categories.length})</div>
+        <div className="flex gap-2">
+          <input value={newCat} onChange={(e) => setNewCat(e.target.value)} placeholder="Yangi kategoriya..." className={inputCls} />
+          <Btn small disabled={busy || !newCat.trim()} onClick={addCategory}>Qo&apos;shish</Btn>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {categories.map((c) => (
+            <button key={c.id} type="button" onClick={() => renameCategory(c)} title="Nomini tahrirlash" className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-700">
+              {c.name}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className={`${cardCls} space-y-2.5`}>
+        <div className="text-sm font-bold">O&apos;lchov birliklari ({units.length})</div>
+        <div className="grid grid-cols-[1fr_110px_auto] gap-2">
+          <input value={newUnit.name} onChange={(e) => setNewUnit({ ...newUnit, name: e.target.value })} placeholder="Nomi (Rulon)" className={inputCls} />
+          <input value={newUnit.short_name} onChange={(e) => setNewUnit({ ...newUnit, short_name: e.target.value })} placeholder="rulon" className={inputCls} />
+          <Btn small disabled={busy || !newUnit.name.trim() || !newUnit.short_name.trim()} onClick={addUnit}>Qo&apos;shish</Btn>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {units.map((u) => (
+            <span key={u.id} className="px-2.5 py-1 rounded-xl bg-slate-100 text-xs font-medium text-slate-700">
+              {u.name} ({u.short_name})
+            </span>
+          ))}
+        </div>
+      </div>
+
+      <div className={`${cardCls} space-y-2.5`}>
+        <div className="text-sm font-bold">Server manzili (Domen / API)</div>
+        <p className="text-xs text-slate-500">Yangi serverga o&apos;tganda shu yerdan domen manzilini yozib saqlasangiz kifoya (masalan: <code>api.domeningiz.uz</code>).</p>
+        <div className="flex gap-2">
+          <input value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} className={`${inputCls} font-mono text-xs`} />
+          <Btn small tone="gray" onClick={saveServer}>Saqlash</Btn>
+        </div>
+      </div>
+
       <div className={`${cardCls} space-y-2`}>
         <div className="text-sm font-bold">Oxirgi amallar jurnali</div>
         {audit.map((a) => (

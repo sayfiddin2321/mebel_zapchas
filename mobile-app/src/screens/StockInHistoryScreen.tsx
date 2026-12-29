@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowDownToLine, Calendar, FileSpreadsheet, Package, Truck } from "lucide-react";
 import { api, apiRaw, type Page } from "../lib/api";
 import { saveBlob } from "../lib/files";
-import { formatUZS, localDate, localDateTime } from "../lib/util";
+import { formatUZS, localDate, localDateTime, matchesSearch } from "../lib/util";
 import { Btn, cardCls, Empty, inputCls, ScreenHeader, SearchBox, toastError, useBusy } from "../components/ui";
 import type { PageProps } from "./CashScreens";
 
@@ -50,10 +50,7 @@ export default function StockInHistoryScreen({ onBack, refreshTick }: PageProps)
   const filtered = rows.filter((r) => {
     const dt = (r.occurred_at || r.created_at || "").slice(0, 10);
     if (day && dt !== day) return false;
-    const q = query.trim().toLowerCase();
-    if (!q) return true;
-    const text = `${r.id} ${r.supplier_name} ${r.note} ${r.received_by_name} ${r.items.map((i) => i.product_name).join(" ")}`.toLowerCase();
-    return text.includes(q);
+    return matchesSearch(`${r.id} ${r.supplier_name} ${r.note} ${r.received_by_name} ${r.items.map((i) => i.product_name).join(" ")}`, query);
   });
 
   const totalCost = filtered.reduce((a, r) => a + Number(r.total_cost || 0), 0);

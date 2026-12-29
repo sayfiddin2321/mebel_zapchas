@@ -92,11 +92,11 @@ export default function LoginScreen({ expired, onLoggedIn }: {
 
         {showServer && (
           <input
-            type="url"
+            type="text"
             value={serverUrl}
             onChange={(e) => setServerUrl(e.target.value)}
             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono"
-            placeholder="http://127.0.0.1:8000/api/v1"
+            placeholder="api.domeningiz.uz yoki http://172.20.10.6:8000/api/v1"
           />
         )}
 

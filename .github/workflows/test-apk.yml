@@ -1,6 +1,7 @@
 name: Sinov APK
 
-# Tarqatish uchun emas: vaqtinchalik kalit bilan imzolanadi. Mijozlar uchun: build-apk.yml
+# Doimiy imzo kaliti (GitHub Secrets) mavjud bo'lsa, imzolangan universal release APK yig'iladi:
+# bugun local serverda ishlaydi, ertaga production domenga o'tganda ilovani o'chirmasdan yangilanadi!
 on:
   push:
     branches: [main]
@@ -14,8 +15,10 @@ jobs:
   test-apk:
     runs-on: ubuntu-latest
     env:
-      MEBELPOS_TEST_APK: "1"
       VERSION_CODE: ${{ github.run_number }}
+      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
     defaults:
       run:
         working-directory: mobile-app
@@ -33,30 +36,41 @@ jobs:
           VITE_API_URL: https://api.mebelpos.uz/api/v1
         run: |
           npm ci
-          VITE_APP_VERSION_CODE="$VERSION_CODE" VITE_APP_VERSION_NAME="sinov-$VERSION_CODE" npm run build
-      - name: APK yig'ish
+          VITE_APP_VERSION_CODE="$VERSION_CODE" VITE_APP_VERSION_NAME="1.0.$VERSION_CODE" npm run build
+      - name: Imzolangan universal APK yig'ish
         run: |
           npx cap add android
           npx capacitor-assets generate --android
           npx cap sync android
-          sed -i "s/versionCode .*/versionCode $VERSION_CODE/; s/versionName .*/versionName \"sinov-$VERSION_CODE\"/" android/app/build.gradle
+          sed -i "s/versionCode .*/versionCode $VERSION_CODE/; s/versionName .*/versionName \"1.0.$VERSION_CODE\"/" android/app/build.gradle
           manifest=android/app/src/main/AndroidManifest.xml
           sed -i 's#</manifest>#    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n</manifest>#; s#<application#<application android:usesCleartextTraffic="true"#' "$manifest"
           grep -q "permission.CAMERA" "$manifest"
           grep -q "usesCleartextTraffic" "$manifest"
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/mebelpos-sinov-$VERSION_CODE.apk"
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            ./gradlew assembleRelease \
+              -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.keystore" \
+              -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$KEYSTORE_PASSWORD"
+            cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/mebelpos-v1.0.$VERSION_CODE.apk"
+            "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify "$RUNNER_TEMP/mebelpos-v1.0.$VERSION_CODE.apk"
+          else
+            ./gradlew assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/mebelpos-v1.0.$VERSION_CODE.apk"
+          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: mebelpos-sinov-apk
-          path: ${{ runner.temp }}/mebelpos-sinov-*.apk
+          name: mebelpos-apk
+          path: ${{ runner.temp }}/mebelpos-v*.apk
       - name: Releases bo'limiga qo'yish (havola doim bir xil)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp "$RUNNER_TEMP/mebelpos-sinov-$VERSION_CODE.apk" "$RUNNER_TEMP/mebelpos-sinov.apk"
-          gh release view sinov > /dev/null 2>&1 || gh release create sinov --prerelease --target "$GITHUB_SHA" --title "MebelPOS sinov APK" --notes "Faqat sinov uchun, mijozlarga tarqatilmaydi."
-          gh release upload sinov "$RUNNER_TEMP/mebelpos-sinov.apk" --clobber
-          gh release edit sinov --notes "Faqat sinov uchun, mijozlarga tarqatilmaydi. Versiya: sinov-$VERSION_CODE"
+          cp "$RUNNER_TEMP/mebelpos-v1.0.$VERSION_CODE.apk" "$RUNNER_TEMP/mebelpos.apk"
+          gh release view sinov > /dev/null 2>&1 || gh release create sinov --prerelease --target "$GITHUB_SHA" --title "MebelPOS APK" --notes "Imzolangan universal MebelPOS Android APK."
+          gh release upload sinov "$RUNNER_TEMP/mebelpos.apk" --clobber
+          gh release edit sinov --notes "Imzolangan universal MebelPOS APK. Versiya: 1.0.$VERSION_CODE (versionCode=$VERSION_CODE)"

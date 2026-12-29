@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { CalendarClock, CheckCircle2, Clock, CloudDownload, MapPin, Phone } from "lucide-react";
 import { db, enqueueOp, makeUuid, type LocalDebt } from "../lib/db";
 import { api, type Page } from "../lib/api";
-import { addDays, formatUZS, localDate, localDateTime, parseNum, round2 } from "../lib/util";
+import { addDays, formatUZS, localDate, localDateTime, matchesSearch, parseNum, round2 } from "../lib/util";
 import { useGsapStagger } from "../lib/motion";
 import { ask, Avatar, Btn, Chip, Empty, Field, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
 
@@ -75,7 +75,7 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
   };
   const sum = (rows: LocalDebt[]) => rows.reduce((a, d) => a + d.remaining_amount, 0);
   const found = groups[filter].filter((d) =>
-    `${d.customer_name} ${d.customer_phone} ${d.customer_address ?? ""}`.toLowerCase().includes(query.trim().toLowerCase())
+    matchesSearch(`${d.customer_name} ${d.customer_phone} ${d.customer_address ?? ""} ${d.items_summary ?? ""}`, query)
   );
   const { shown, more } = useLimited(found, filter + query);
   const selected = (archiveRows ?? debts).find((d) => d.client_uuid === openUuid) ?? debts.find((d) => d.client_uuid === openUuid) ?? null;

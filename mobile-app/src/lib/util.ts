@@ -40,3 +40,31 @@ export function normalizePhone(raw: string): string {
   if (digits.length === 9) digits = `998${digits}`;
   return digits.length < 11 || digits.length > 15 ? "" : `+${digits}`;
 }
+
+const CYR_MAP: Record<string, string> = {
+  а: "a", б: "b", в: "v", г: "g", ғ: "g", д: "d", е: "e", ё: "yo", ж: "j", з: "z",
+  и: "i", й: "y", к: "k", қ: "q", л: "l", м: "m", н: "n", о: "o", ў: "o", п: "p",
+  р: "r", с: "s", т: "t", у: "u", ф: "f", х: "h", ҳ: "h", ц: "ts", ч: "ch", ш: "sh",
+  щ: "sh", ъ: "", ы: "i", ь: "", э: "e", ю: "yu", я: "ya",
+};
+
+/** Kirill, ruscha va lotincha matnni yagona qidiruv ko'rinishiga o'tkazadi. */
+export function toSearchKey(raw: string | null | undefined): string {
+  const lower = String(raw ?? "").toLowerCase();
+  let out = "";
+  for (const ch of lower) {
+    out += CYR_MAP[ch] ?? ch;
+  }
+  return out
+    .replace(/['‘’`ʻʼ]/g, "")
+    .replace(/shch/g, "sh")
+    .replace(/x/g, "h");
+}
+
+/** Kirillda yozsa lotinni, lotinda yozsa kirillni ham topadi. */
+export function matchesSearch(haystack: string, query: string): boolean {
+  const words = toSearchKey(query).trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const text = toSearchKey(haystack);
+  return words.every((w) => text.includes(w));
+}

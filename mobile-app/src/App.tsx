@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  ArrowDownToLine, Banknote, BarChart3, ClipboardList, Contact, FileText, Grid, History, Home, Monitor, Package, RefreshCw, Settings, ShoppingCart, Smartphone,
+  ArrowDownToLine, Banknote, BarChart3, ChevronDown, ClipboardList, Contact, FileText, Grid, History, Home, Monitor, Package, RefreshCw, Settings, ShoppingCart, Smartphone,
   TriangleAlert, Truck, Users, Wallet,
 } from "lucide-react";
 import { Capacitor } from "@capacitor/core";
@@ -50,6 +50,7 @@ function Shell({ setPreview }: { setPreview: (on: boolean) => void }) {
   const [expired, setExpired] = useState(() => Boolean(getSavedUser()) && !isSessionActive());
   const [tab, setTab] = useState<TabId>("dashboard");
   const [page, setPage] = useState<Page | null>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [syncing, setSyncing] = useState(false);
   const [counts, setCounts] = useState({ pending: 0, failed: 0 });
@@ -239,32 +240,55 @@ function Shell({ setPreview }: { setPreview: (on: boolean) => void }) {
     <div className="min-h-dvh lg:pl-64">
       <Toaster />
 
-      {/* Kompyuter: chap menyu */}
+      {/* Kompyuter: chap menyu (Asosiylar doim yuqorida, qolganlari alohida scroll) */}
       <aside className="hidden lg:flex fixed inset-y-0 left-0 w-64 z-30 bg-brand-900 text-white flex-col p-4">
-        <div className="flex items-center gap-3 px-2 pb-5">
+        <div className="flex items-center gap-3 px-2 pb-4 shrink-0">
           <img src="/icons/icon-192.png" alt="" className="w-10 h-10 rounded-xl" />
           <div className="min-w-0">
             <div className="font-bold truncate">{user.shop_name}</div>
             <div className="text-xs text-brand-200 truncate">{user.full_name}</div>
           </div>
         </div>
-        <nav className="flex-1 overflow-y-auto no-scrollbar space-y-0.5" data-lenis-prevent>
+
+        {/* Asosiy bo'limlar — doim ko'rinib turadi */}
+        <div className="shrink-0 space-y-0.5">
           {tabs.map(({ id, label, icon: Icon }) => (
             <button key={id} type="button" onClick={() => goTab(id)} className={sideItem(!page && activeTab === id)}>
-              <Icon className="w-5 h-5" /> {label}
+              <Icon className="w-5 h-5 shrink-0" /> <span className="truncate">{label}</span>
             </button>
           ))}
-          <div className="h-px bg-white/10 my-3" />
-          {pages.filter((p) => p.show).map(({ id, label, icon: Icon }) => (
-            <button key={id} type="button" onClick={() => open(id)} className={sideItem(page === id)}>
-              <Icon className="w-5 h-5" /> {label}
-            </button>
-          ))}
-        </nav>
+        </div>
+
+        <div className="h-px bg-white/10 my-3 shrink-0" />
+
+        {/* Ochilib-yopiladigan qo'shimcha bo'limlar */}
+        <button
+          type="button"
+          onClick={() => setMoreOpen((v) => !v)}
+          className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold uppercase tracking-wider text-brand-200 hover:bg-white/10 hover:text-white transition shrink-0"
+        >
+          <span>Qo&apos;shimcha bo&apos;limlar</span>
+          <ChevronDown className={`w-4 h-4 transition-transform duration-200 ${moreOpen ? "rotate-180" : ""}`} />
+        </button>
+
+        {moreOpen ? (
+          <nav className="flex-1 min-h-0 overflow-y-auto sidebar-scroll pr-1 mt-1 space-y-0.5" data-lenis-prevent>
+            {pages.filter((p) => p.show).map(({ id, label, icon: Icon }) => (
+              <button key={id} type="button" onClick={() => open(id)} className={sideItem(page === id)}>
+                <Icon className="w-5 h-5 shrink-0" /> <span className="truncate">{label}</span>
+              </button>
+            ))}
+          </nav>
+        ) : (
+          <div className="flex-1" />
+        )}
+
         {!IN_PREVIEW && (
-          <button type="button" onClick={() => setPreview(true)} className={sideItem(false)}>
-            <Smartphone className="w-5 h-5" /> Telefonda ko&apos;rinishi
-          </button>
+          <div className="pt-2 mt-2 border-t border-white/10 shrink-0">
+            <button type="button" onClick={() => setPreview(true)} className={sideItem(false)}>
+              <Smartphone className="w-5 h-5 shrink-0" /> Telefonda ko&apos;rinishi
+            </button>
+          </div>
         )}
       </aside>
 
