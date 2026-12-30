@@ -78,7 +78,7 @@ export async function loginMobile(phone: string, password: string, customBase?: 
       throw new Error(`${previous.full_name}ning ${waiting} ta yuborilmagan amali bor. Avval o'sha foydalanuvchi kirib sinxronlasin.`);
     }
     await clearOfflineDb();
-    for (const k of [VERSION_KEY, META_KEY, "mebelpos_cash_balance", "mebelpos_cart", "mebelpos_last_sync"]) {
+    for (const k of [VERSION_KEY, META_KEY, "mebelpos_cash_balance", "mebelpos_cart", "mebelpos_carts_v2", "mebelpos_last_sync"]) {
       localStorage.removeItem(k);
     }
   }
@@ -90,7 +90,7 @@ export async function loginMobile(phone: string, password: string, customBase?: 
 
 export async function logoutMobile() {
   clearTokens();
-  for (const key of [USER_KEY, VERSION_KEY, META_KEY, "mebelpos_last_sync", "mebelpos_cart", "mebelpos_cash_balance"]) localStorage.removeItem(key);
+  for (const key of [USER_KEY, VERSION_KEY, META_KEY, "mebelpos_last_sync", "mebelpos_cart", "mebelpos_carts_v2", "mebelpos_cash_balance"]) localStorage.removeItem(key);
   await clearOfflineDb();
 }
 

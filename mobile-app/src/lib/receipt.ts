@@ -2,62 +2,65 @@ import type { LocalDebt, LocalQuote, LocalSale } from "./db";
 import { getShopMeta } from "./sync";
 import { localDateTime } from "./util";
 
-const WIDTH = 32; // 58 mm termoprinter
-
 const money = (n: number) => Math.round(n).toLocaleString("ru-RU").replace(/\s/g, " ");
 
 export const receiptNumber = (sale: LocalSale) => (sale.id ? String(sale.id) : sale.client_uuid.slice(0, 8).toUpperCase());
 
-function row(left: string, right: string): string {
-  const space = WIDTH - left.length - right.length;
-  return space > 0 ? left + " ".repeat(space) + right : `${left}\n${right.padStart(WIDTH)}`;
+function row(left: string, right: string, width: number): string {
+  const space = width - left.length - right.length;
+  return space > 0 ? left + " ".repeat(space) + right : `${left}\n${right.padStart(width)}`;
 }
 
-const center = (text: string) => " ".repeat(Math.max(0, Math.floor((WIDTH - text.length) / 2))) + text;
+const center = (text: string, width: number) => " ".repeat(Math.max(0, Math.floor((width - text.length) / 2))) + text;
 
-const wrap = (text: string) => text.match(new RegExp(`.{1,${WIDTH}}(\\s|$)`, "g"))?.map((l) => l.trim()) ?? [text];
+const wrap = (text: string, width: number) => text.match(new RegExp(`.{1,${width}}(\\s|$)`, "g"))?.map((l) => l.trim()) ?? [text];
 
-export function receiptText(sale: LocalSale, debt?: LocalDebt | null): string {
+export function receiptText(sale: LocalSale, debt?: LocalDebt | null, paperWidthMm: 58 | 80 = 58): string {
+  const width = paperWidthMm === 80 ? 44 : 32;
   const shop = getShopMeta();
   const net = sale.total_amount - sale.discount_amount;
-  const line = "-".repeat(WIDTH);
-  const out = [center(shop?.name || "MebelPOS")];
-  if (shop?.address) out.push(...wrap(shop.address).map(center));
-  if (shop?.phone) out.push(center(shop.phone));
-  out.push(line, row(`Chek: ${receiptNumber(sale)}`, ""), localDateTime(sale.sold_at));
+  const line = "-".repeat(width);
+  const out = [center(shop?.name || "MebelPOS", width)];
+  if (shop?.address) out.push(...wrap(shop.address, width).map((l) => center(l, width)));
+  if (shop?.phone) out.push(center(shop.phone, width));
+  out.push(line, row(`Chek: #${receiptNumber(sale)}`, localDateTime(sale.sold_at), width));
   if (sale.sold_by_name) out.push(`Sotuvchi: ${sale.sold_by_name}`);
-  if (sale.customer_phone) out.push(`Mijoz: ${sale.customer_name}`);
+  if (sale.customer_name && sale.customer_name !== "Naqd mijoz") {
+    out.push(`Mijoz: ${sale.customer_name}${sale.customer_phone ? ` (${sale.customer_phone})` : ""}`);
+  } else if (sale.customer_phone) {
+    out.push(`Mijoz: ${sale.customer_name}`);
+  }
   out.push(line);
   for (const item of sale.items) {
-    out.push(item.name, row(` ${item.quantity} ${item.unit} x ${money(item.unit_price)}`, money(item.subtotal)));
+    out.push(item.name, row(` ${item.quantity} ${item.unit} x ${money(item.unit_price)}`, money(item.subtotal), width));
   }
   out.push(line);
-  if (sale.discount_amount > 0) out.push(row("Summa", money(sale.total_amount)), row("Chegirma", `-${money(sale.discount_amount)}`));
-  out.push(row("JAMI", `${money(net)} so'm`));
-  if (sale.paid_cash > 0) out.push(row("Naqd", money(sale.paid_cash)));
-  if (sale.paid_card > 0) out.push(row("Karta", money(sale.paid_card)));
-  if (sale.debt_amount > 0) out.push(row("Nasiya", money(sale.debt_amount)));
-  if (sale.returned_amount > 0) out.push(row("Qaytarilgan", `-${money(sale.returned_amount)}`));
+  if (sale.discount_amount > 0) out.push(row("Summa", money(sale.total_amount), width), row("Chegirma", `-${money(sale.discount_amount)}`, width));
+  out.push(row("JAMI", `${money(net)} so'm`, width));
+  if (sale.paid_cash > 0) out.push(row("Naqd", money(sale.paid_cash), width));
+  if (sale.paid_card > 0) out.push(row("Karta", money(sale.paid_card), width));
+  if (sale.debt_amount > 0) out.push(row("Nasiya", money(sale.debt_amount), width));
+  if (sale.returned_amount > 0) out.push(row("Qaytarilgan", `-${money(sale.returned_amount)}`, width));
   if (debt && sale.debt_amount > 0) {
-    out.push(line, "NASIYA", `Tel: ${debt.customer_phone}`);
-    if (debt.customer_address) out.push(...wrap(`Manzil: ${debt.customer_address}`));
-    out.push(row("Qaytarish sanasi", debt.due_date.split("-").reverse().join(".")), "", "Imzo: _________________________");
+    out.push(line, center("NASIYA MA'LUMOTI", width), `Tel: ${debt.customer_phone}`);
+    if (debt.customer_address) out.push(...wrap(`Manzil: ${debt.customer_address}`, width));
+    out.push(row("Qaytarish sanasi", debt.due_date.split("-").reverse().join("."), width), "", `Imzo: ${"_".repeat(Math.max(12, width - 6))}`);
   }
   out.push(line);
-  if (shop?.receipt_footer) out.push(center(shop.receipt_footer));
+  if (shop?.receipt_footer) out.push(...wrap(shop.receipt_footer, width).map((l) => center(l, width)));
   // Bu savdo cheki, fiskal (soliq) cheki emas
   return out.join("\n");
 }
 
-export function printInBrowser(sale: LocalSale, debt?: LocalDebt | null) {
+export function printInBrowser(sale: LocalSale, debt?: LocalDebt | null, paperWidthMm: 58 | 80 = 58) {
   const frame = document.createElement("iframe");
   frame.style.cssText = "position:fixed;width:0;height:0;border:0";
   document.body.appendChild(frame);
   const doc = frame.contentDocument!;
   const style = doc.createElement("style");
-  style.textContent = "@page{margin:2mm}body{margin:0}pre{font:12px/1.35 'Courier New',monospace;white-space:pre-wrap}";
+  style.textContent = `@page{size:${paperWidthMm}mm auto;margin:2mm}body{margin:0}pre{font:11.5px/1.35 'Courier New',monospace;white-space:pre-wrap}`;
   const pre = doc.createElement("pre");
-  pre.textContent = receiptText(sale, debt);
+  pre.textContent = receiptText(sale, debt, paperWidthMm);
   doc.head.appendChild(style);
   doc.body.appendChild(pre);
   frame.contentWindow!.focus();
@@ -71,8 +74,8 @@ const CYRILLIC: Record<string, string> = {
   я: "ya", ў: "o'", қ: "q", ғ: "g'", ҳ: "h",
 };
 
-/** Termoprinterlar kirill va maxsus belgilarda adashadi, shuning uchun ASCII ga o'giramiz. */
-function toAscii(text: string): string {
+/** Termoprinterlar RawBT rejimida kirill va maxsus belgilarda adashadi, shuning uchun ASCII ga o'giramiz. */
+export function toAscii(text: string): string {
   return Array.from(text)
     .map((ch) => {
       const mapped = CYRILLIC[ch.toLowerCase()];
@@ -85,10 +88,37 @@ function toAscii(text: string): string {
 }
 
 /** Android'dagi RawBT ilovasi orqali Bluetooth/USB termoprinterga yuboradi. */
-export function printViaRawBT(sale: LocalSale, debt?: LocalDebt | null) {
+export function printViaRawBT(sale: LocalSale, debt?: LocalDebt | null, paperWidthMm: 58 | 80 = 58) {
   const INIT = "\x1b@";
   const FEED_AND_CUT = "\n\n\n\x1dV\x42\x00";
-  window.location.href = `rawbt:base64,${btoa(INIT + toAscii(receiptText(sale, debt)) + FEED_AND_CUT)}`;
+  window.location.href = `rawbt:base64,${btoa(INIT + toAscii(receiptText(sale, debt, paperWidthMm)) + FEED_AND_CUT)}`;
+}
+
+/** Smeta / Zakaz (Bron) termoprinter matni */
+export function quoteReceiptText(quote: LocalQuote, paperWidthMm: 58 | 80 = 58): string {
+  const width = paperWidthMm === 80 ? 44 : 32;
+  const shop = getShopMeta();
+  const net = Math.max(0, quote.total_amount - quote.discount_amount);
+  const line = "-".repeat(width);
+  const out = [
+    center(shop?.name || "MebelPOS", width),
+    center(quote.is_reserved ? "ZAKAZ (BRON)" : "SMETA / HISOB", width),
+  ];
+  if (shop?.phone) out.push(center(shop.phone, width));
+  out.push(line, row(`Hujjat: #${quote.id ?? quote.client_uuid.slice(0, 6).toUpperCase()}`, quote.valid_until || "", width));
+  if (quote.customer_name) out.push(`Mijoz: ${quote.customer_name}${quote.customer_phone ? ` (${quote.customer_phone})` : ""}`);
+  out.push(line);
+  for (const it of quote.items) {
+    const loc = it.warehouse_location ? ` [${it.warehouse_location}]` : "";
+    out.push(`${it.product_name}${loc}`, row(` ${it.quantity} ${it.unit_name} x ${money(it.unit_price)}`, money(it.subtotal), width));
+  }
+  out.push(line);
+  if (quote.discount_amount > 0) out.push(row("Summa", money(quote.total_amount), width), row("Chegirma", `-${money(quote.discount_amount)}`, width));
+  out.push(row("JAMI", `${money(net)} so'm`, width));
+  if (quote.note) out.push(...wrap(`Izoh: ${quote.note}`, width));
+  out.push(line);
+  if (shop?.receipt_footer) out.push(...wrap(shop.receipt_footer, width).map((l) => center(l, width)));
+  return out.join("\n");
 }
 
 /** Smeta / Zakaz (Bron) matni — Telegram va WhatsApp uchun chiroyli formatda */

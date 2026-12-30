@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { FileDown, FileSpreadsheet, Undo2 } from "lucide-react";
 import { useItemLines } from "../components/ItemLines";
+import PrinterSettingsPanel from "../components/PrinterSettingsPanel";
 import { db, enqueueUpsert, makeUuid, type LocalCustomer, type LocalProduct, type LocalSupplier } from "../lib/db";
 import { api, apiRaw, type Page } from "../lib/api";
 import { can, type AuthUser, type Permission } from "../lib/sync";
@@ -692,7 +693,16 @@ export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
     api<Page<AuditRow>>("/audit/").then((r) => setAudit(r.results.filter((a) => a.action !== "SYNC"))).catch(() => undefined);
     loadMeta();
   }, [loadMeta]);
-  if (!form) return <div className="p-4"><ScreenHeader title="Do'kon sozlamalari" onBack={onBack} /></div>;
+  if (!form) {
+    return (
+      <div className="p-4 pt-1 pb-32 space-y-3 lg:max-w-3xl">
+        <ScreenHeader title="Do'kon sozlamalari" onBack={onBack} />
+        <div className={cardCls}>
+          <PrinterSettingsPanel />
+        </div>
+      </div>
+    );
+  }
   const text = (key: "name" | "phone" | "address" | "receipt_footer", label: string) => (
     <Field label={label}><input value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} className={inputCls} /></Field>
   );
@@ -755,6 +765,10 @@ export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
         <label className="flex items-center gap-2.5 text-sm"><input type="checkbox" className="w-4 h-4" checked={form.sms_enabled} onChange={(e) => setForm({ ...form, sms_enabled: e.target.checked })} /> Nasiya SMS eslatmalari</label>
         <label className="flex items-center gap-2.5 text-sm"><input type="checkbox" className="w-4 h-4" checked={form.allow_negative_stock} onChange={(e) => setForm({ ...form, allow_negative_stock: e.target.checked })} /> Qoldiq yetmasa ham sotishga ruxsat</label>
         <Btn disabled={busy} onClick={save}>Saqlash</Btn>
+      </div>
+
+      <div className={cardCls}>
+        <PrinterSettingsPanel />
       </div>
 
       <div className={`${cardCls} space-y-2.5`}>

@@ -61,11 +61,15 @@ jobs:
           npx cap add android
           npx capacitor-assets generate --android
           npx cap sync android
+          cp -f android-native/uz/mebelpos/mobile/MainActivity.java android/app/src/main/java/uz/mebelpos/mobile/MainActivity.java
+          cp -f android-native/uz/mebelpos/mobile/PosPrinterPlugin.java android/app/src/main/java/uz/mebelpos/mobile/PosPrinterPlugin.java
           sed -i "s/versionCode .*/versionCode $VERSION_CODE/; s/versionName .*/versionName \"$VERSION_NAME\"/" android/app/build.gradle
           manifest=android/app/src/main/AndroidManifest.xml
-          sed -i 's#</manifest>#    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n</manifest>#' "$manifest"
+          sed -i 's#</manifest>#    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />\n    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />\n    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />\n    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />\n</manifest>#' "$manifest"
           grep -q "versionCode $VERSION_CODE" android/app/build.gradle
           grep -q "permission.CAMERA" "$manifest"
+          grep -q "permission.BLUETOOTH_CONNECT" "$manifest"
+          grep -q "PosPrinterPlugin" android/app/src/main/java/uz/mebelpos/mobile/MainActivity.java
 
       - name: Imzolangan release APK
         run: |

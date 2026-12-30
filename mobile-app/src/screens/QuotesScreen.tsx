@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { Calendar, CheckCircle2, MessageCircle, Send, Share2, ShoppingBag, XCircle } from "lucide-react";
+import { Calendar, CheckCircle2, MessageCircle, Printer, Send, Share2, ShoppingBag, XCircle } from "lucide-react";
 import { db, type LocalQuote } from "../lib/db";
 import { api } from "../lib/api";
 import { shareText } from "../lib/files";
-import { openTelegramShare, openWhatsAppShare, quoteText } from "../lib/receipt";
+import { getPrinterConfig, printerSummary, printReceiptText } from "../lib/printer";
+import { openTelegramShare, openWhatsAppShare, quoteReceiptText, quoteText } from "../lib/receipt";
 import { addDays, formatUZS, parseNum } from "../lib/util";
 import { Btn, cardCls, Chip, confirmAsk, Empty, Field, inputCls, NumInput, ScreenHeader, Sheet, toast, useBusy } from "../components/ui";
 import type { PageProps } from "./CashScreens";
@@ -157,11 +158,21 @@ export default function QuotesScreen({ onBack, onDataChanged, refreshTick }: Pag
 
 export function QuoteShareSheet({ quote, onClose }: { quote: LocalQuote; onClose: () => void }) {
   const text = quoteText(quote);
+  const cfg = getPrinterConfig();
+  const { busy, run } = useBusy();
+  const handlePrint = () =>
+    run(async () => {
+      await printReceiptText(quoteReceiptText(quote, cfg.paperWidth), `Smeta #${quote.id ?? quote.client_uuid.slice(0, 6)}`);
+      toast("Smeta printerga yuborildi!");
+    });
   return (
     <Sheet title={quote.is_reserved ? "Zakaz (Bron) cheki" : "Smeta hisob-kitobi"} onClose={onClose}>
       <pre className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs leading-relaxed font-mono whitespace-pre-wrap overflow-x-auto">
         {text}
       </pre>
+      <Btn disabled={busy} onClick={handlePrint}>
+        <Printer className="w-4 h-4" /> {busy ? "Chop etilmoqda..." : `Chop etish (${printerSummary(cfg)})`}
+      </Btn>
       <div className="grid grid-cols-2 gap-2">
         <Btn onClick={() => openTelegramShare(text)} className="!bg-sky-500 hover:!bg-sky-600">
           <Send className="w-4 h-4" /> Telegram

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Banknote, ChevronDown, CreditCard, Eye, EyeOff, HandCoins, MapPin, Maximize2, Minimize2, Minus, Pencil, Plus, ScanLine, Wallet, ShoppingCart, Trash2, UserRound } from "lucide-react";
+import { Banknote, ChevronDown, CreditCard, Eye, EyeOff, HandCoins, MapPin, Maximize2, Minimize2, Minus, Pencil, Plus, ScanLine, Wallet, ShoppingCart, Trash2, UserRound, X } from "lucide-react";
 import { db, enqueueOp, makeUuid, type LocalCategory, type LocalCustomer, type LocalProduct, type LocalQuote, type LocalSale, type PaymentType } from "../lib/db";
 import { can, getShopMeta, type AuthUser } from "../lib/sync";
 import { addDays, formatUZS, localDate, matchesSearch, normalizePhone, parseNum, round2, round3 } from "../lib/util";
 import { pulseElement } from "../lib/motion";
-import { Avatar, Btn, Chip, confirmAsk, Empty, Field, inputCls, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
+import { getPrinterConfig, printReceiptText } from "../lib/printer";
+import { receiptNumber, receiptText } from "../lib/receipt";
+import { ask, Avatar, Btn, Chip, confirmAsk, Empty, Field, inputCls, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
 import ReceiptSheet from "../components/ReceiptSheet";
 import Scanner from "../components/Scanner";
 import { QuoteShareSheet } from "./QuotesScreen";
@@ -15,6 +17,20 @@ interface CartLine {
   qty: string;
   /** null: rasmiy narx, matn: kassir o'zgartirgan narx */
   price: string | null;
+}
+
+interface CartTab {
+  id: string;
+  num: number;
+  label: string;
+  customerUuid: string | null;
+  items: CartLine[];
+}
+
+interface CartWorkspace {
+  activeId: string;
+  nextNum: number;
+  tabs: CartTab[];
 }
 
 interface PricedLine extends CartLine {
@@ -37,22 +53,42 @@ const PAY: Record<PayMode, { label: string; icon: typeof Banknote }> = {
   NASIYA: { label: "Nasiya", icon: HandCoins },
 };
 const CART_KEY = "mebelpos_cart";
+const CARTS_KEY = "mebelpos_carts_v2";
 const HIDE_PROFIT_KEY = "mebelpos_hide_profit";
+const MAX_PARALLEL_CARTS = 10;
 
-function loadCart(): CartLine[] {
+function makeFreshTab(num: number, items: CartLine[] = []): CartTab {
+  return { id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, num, label: "", customerUuid: null, items };
+}
+
+function loadWorkspace(): CartWorkspace {
   try {
-    return JSON.parse(localStorage.getItem(CART_KEY) || "[]");
+    const raw = JSON.parse(localStorage.getItem(CARTS_KEY) || "null") as CartWorkspace | null;
+    if (raw && Array.isArray(raw.tabs) && raw.tabs.length > 0) {
+      const activeId = raw.tabs.some((t) => t.id === raw.activeId) ? raw.activeId : raw.tabs[0].id;
+      const maxNum = raw.tabs.reduce((m, t) => Math.max(m, t.num || 1), 1);
+      return { activeId, nextNum: Math.max(raw.nextNum || 2, maxNum + 1), tabs: raw.tabs };
+    }
   } catch {
-    return [];
+    // buzilgan JSON bo'lsa yangidan yaratamiz
   }
+  // Eski bitta savatdan avtomatik ko'chirish
+  let legacyItems: CartLine[] = [];
+  try {
+    const old = JSON.parse(localStorage.getItem(CART_KEY) || "[]");
+    if (Array.isArray(old)) legacyItems = old;
+  } catch {
+    legacyItems = [];
+  }
+  const first = makeFreshTab(1, legacyItems);
+  return { activeId: first.id, nextNum: 2, tabs: [first] };
 }
 
 export default function PosScreen({ user, onDataChanged, refreshTick }: { user: AuthUser; onDataChanged: () => void; refreshTick: number }) {
   const [query, setQuery] = useState("");
   const [products, setProducts] = useState<LocalProduct[]>([]);
   const [customers, setCustomers] = useState<LocalCustomer[]>([]);
-  const [cart, setCart] = useState<CartLine[]>(loadCart);
-  const [customer, setCustomer] = useState<LocalCustomer | null>(null);
+  const [workspace, setWorkspace] = useState<CartWorkspace>(loadWorkspace);
   const [showCart, setShowCart] = useState(false);
   const [wideCart, setWideCart] = useState(false);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
@@ -63,6 +99,97 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
   const [receipt, setReceipt] = useState<LocalSale | null>(null);
   const [showQuoteSheet, setShowQuoteSheet] = useState(false);
   const [savedQuote, setSavedQuote] = useState<LocalQuote | null>(null);
+
+  const activeTab = workspace.tabs.find((t) => t.id === workspace.activeId) ?? workspace.tabs[0];
+  const cart = activeTab.items;
+  const customer = useMemo(
+    () => (activeTab.customerUuid ? customers.find((c) => c.client_uuid === activeTab.customerUuid) ?? null : null),
+    [activeTab.customerUuid, customers]
+  );
+
+  const setCart = (updater: CartLine[] | ((prev: CartLine[]) => CartLine[])) => {
+    setWorkspace((ws) => ({
+      ...ws,
+      tabs: ws.tabs.map((t) =>
+        t.id === ws.activeId ? { ...t, items: typeof updater === "function" ? updater(t.items) : updater } : t
+      ),
+    }));
+  };
+
+  const setCustomer = (next: LocalCustomer | null) => {
+    setWorkspace((ws) => ({
+      ...ws,
+      tabs: ws.tabs.map((t) => (t.id === ws.activeId ? { ...t, customerUuid: next?.client_uuid ?? null } : t)),
+    }));
+  };
+
+  const openNewTab = () => {
+    if (workspace.tabs.length >= MAX_PARALLEL_CARTS) {
+      toast(`Bir vaqtda ko'pi bilan ${MAX_PARALLEL_CARTS} ta savdo ochish mumkin`, true);
+      return;
+    }
+    const created = makeFreshTab(workspace.nextNum);
+    setWorkspace((ws) => ({
+      activeId: created.id,
+      nextNum: ws.nextNum + 1,
+      tabs: [...ws.tabs, created],
+    }));
+    setExpandedKey(null);
+    toast(`Savdo #${created.num} ochildi`);
+  };
+
+  const switchTab = (id: string) => {
+    setWorkspace((ws) => ({ ...ws, activeId: id }));
+    setExpandedKey(null);
+  };
+
+  const closeTab = async (tab: CartTab) => {
+    if (tab.items.length > 0) {
+      const title = tab.label || `Savdo #${tab.num}`;
+      if (!(await confirmAsk(`${title} da ${tab.items.length} xil tovar bor. Yopilsinmi?`))) return;
+    }
+    setWorkspace((ws) => {
+      if (ws.tabs.length <= 1) {
+        const fresh = makeFreshTab(1);
+        return { activeId: fresh.id, nextNum: 2, tabs: [fresh] };
+      }
+      const idx = ws.tabs.findIndex((t) => t.id === tab.id);
+      const remaining = ws.tabs.filter((t) => t.id !== tab.id);
+      const nextActive = ws.activeId === tab.id ? remaining[Math.max(0, idx - 1)].id : ws.activeId;
+      return { ...ws, activeId: nextActive, tabs: remaining };
+    });
+    setExpandedKey(null);
+  };
+
+  const renameTab = async (tab: CartTab) => {
+    const next = await ask({
+      title: `Savdo #${tab.num} nomi`,
+      label: "Mijoz yoki izoh (masalan: Usta Anvar)",
+      initial: tab.label,
+      ok: "Saqlash",
+      danger: false,
+    });
+    if (next === null) return;
+    setWorkspace((ws) => ({
+      ...ws,
+      tabs: ws.tabs.map((t) => (t.id === tab.id ? { ...t, label: next.trim() } : t)),
+    }));
+  };
+
+  const finishActiveTab = (kindLabel: string) => {
+    const finishedLabel = activeTab.label || `Savdo #${activeTab.num}`;
+    if (workspace.tabs.length > 1) {
+      const idx = workspace.tabs.findIndex((t) => t.id === activeTab.id);
+      const remaining = workspace.tabs.filter((t) => t.id !== activeTab.id);
+      const nextTab = remaining[Math.max(0, idx - 1)];
+      setWorkspace((ws) => ({ ...ws, activeId: nextTab.id, tabs: remaining }));
+      toast(`${finishedLabel} ${kindLabel} · ${nextTab.label || `Savdo #${nextTab.num}`} ga o'tildi`);
+    } else {
+      const fresh = makeFreshTab(1);
+      setWorkspace({ activeId: fresh.id, nextNum: 2, tabs: [fresh] });
+    }
+    setExpandedKey(null);
+  };
 
   const canDiscount = can(user, "can_give_discount");
   const canCost = can(user, "can_view_cost_price");
@@ -83,7 +210,33 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
     });
   }, [refreshTick]);
 
-  useEffect(() => localStorage.setItem(CART_KEY, JSON.stringify(cart)), [cart]);
+  useEffect(() => {
+    localStorage.setItem(CARTS_KEY, JSON.stringify(workspace));
+  }, [workspace]);
+
+  const tabStats = useMemo(() => {
+    const byUuid = new Map(products.map((p) => [p.client_uuid, p]));
+    const byCust = new Map(customers.map((c) => [c.client_uuid, c]));
+    const out: Record<string, { count: number; total: number; customerName?: string }> = {};
+    for (const tab of workspace.tabs) {
+      const cust = tab.customerUuid ? byCust.get(tab.customerUuid) : undefined;
+      const wholesale = cust?.price_type === "WHOLESALE";
+      let sum = 0;
+      for (const line of tab.items) {
+        const product = byUuid.get(line.uuid);
+        if (!product) continue;
+        const conv = product.conversions.find((c) => c.from_unit_name === line.unit);
+        const multiplier = conv?.multiplier_to_base ?? 1;
+        const retail = conv?.sell_price_override ?? round2(product.sell_price * multiplier);
+        const listPrice = wholesale && product.wholesale_price != null ? round2(product.wholesale_price * multiplier) : retail;
+        const unitPrice = line.price === null ? listPrice : Math.max(0, round2(parseNum(line.price)));
+        const qtyNum = Math.max(0, round3(parseNum(line.qty)));
+        sum += round2(qtyNum * unitPrice);
+      }
+      out[tab.id] = { count: tab.items.length, total: round2(sum), customerName: cust?.full_name };
+    }
+    return out;
+  }, [workspace.tabs, products, customers]);
 
   const filtered = useMemo(() => {
     return products.filter((p) => {
@@ -365,9 +518,84 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
     </div>
   );
 
+  const activeTitle = activeTab.label || (customer ? customer.full_name.split(" ")[0] : `Savdo #${activeTab.num}`);
+
+  const parallelTabsBar = (
+    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+      {workspace.tabs.map((tab) => {
+        const isActive = tab.id === activeTab.id;
+        const st = tabStats[tab.id] || { count: tab.items.length, total: 0 };
+        const name = tab.label || (st.customerName ? st.customerName.split(" ")[0] : `Savdo #${tab.num}`);
+        return (
+          <div
+            key={tab.id}
+            className={`inline-flex items-center rounded-2xl border transition shrink-0 ${
+              isActive
+                ? "bg-brand-600 text-white border-brand-600 shadow-sm"
+                : "bg-white text-slate-700 border-slate-200 hover:border-brand-300"
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => switchTab(tab.id)}
+              className="flex items-center gap-1.5 pl-3 pr-2 py-2 text-xs font-bold whitespace-nowrap"
+            >
+              <span>{name}</span>
+              {st.count > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold tabular-nums ${
+                    isActive ? "bg-white/20 text-white" : "bg-brand-50 text-brand-700"
+                  }`}
+                >
+                  {st.count}
+                </span>
+              )}
+              {st.total > 0 && (
+                <span className={`text-[11px] font-semibold tabular-nums hidden sm:inline ${isActive ? "text-brand-100" : "text-slate-400"}`}>
+                  · {Math.round(st.total).toLocaleString("ru-RU")}
+                </span>
+              )}
+            </button>
+            {isActive && (
+              <button
+                type="button"
+                aria-label="Savdo nomini o'zgartirish"
+                title="Nom berish (masalan: Usta Anvar)"
+                onClick={() => renameTab(tab)}
+                className="p-1.5 text-brand-100 hover:text-white transition"
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
+            )}
+            {workspace.tabs.length > 1 && (
+              <button
+                type="button"
+                aria-label="Savdoni yopish"
+                title="Yopish"
+                onClick={() => closeTab(tab)}
+                className={`p-1.5 pr-2 transition ${isActive ? "text-brand-100 hover:text-white" : "text-slate-400 hover:text-rose-600"}`}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        );
+      })}
+      <button
+        type="button"
+        onClick={openNewTab}
+        className="inline-flex items-center gap-1 px-3 py-2 rounded-2xl border border-dashed border-brand-400 bg-brand-50/70 hover:bg-brand-100/80 text-brand-700 text-xs font-bold whitespace-nowrap shrink-0 transition"
+        title="Boshqa mijoz uchun parallel savdo ochish"
+      >
+        <Plus className="w-3.5 h-3.5" /> {workspace.tabs.length === 1 ? "2-savdo" : "Yangi savdo"}
+      </button>
+    </div>
+  );
+
   return (
     <div className="p-4 pb-52 lg:pb-6 lg:grid lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_390px] lg:gap-5 lg:items-start">
       <div className="min-w-0 space-y-3">
+        {parallelTabsBar}
         <form
           className="flex gap-2 sticky top-[68px] z-10"
           onSubmit={(e) => {
@@ -445,13 +673,13 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
       {/* Kompyuter: ixcham savat paneli + 1 bosishda keng ekranli ko'rinish */}
       <aside className="hidden lg:flex flex-col sticky top-[76px] max-h-[calc(100dvh-96px)] bg-white rounded-3xl border border-slate-200/90 shadow-sm p-3.5 gap-2.5">
         <div className="flex items-center justify-between gap-2 shrink-0 px-0.5">
-          <div className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <span className="w-7 h-7 rounded-xl bg-brand-600 text-white flex items-center justify-center">
+          <div className="text-sm font-bold text-slate-900 flex items-center gap-2 min-w-0">
+            <span className="w-7 h-7 rounded-xl bg-brand-600 text-white flex items-center justify-center shrink-0">
               <ShoppingCart className="w-3.5 h-3.5" />
             </span>
-            <span>Savat</span>
+            <span className="truncate">{activeTitle}</span>
             {lines.length > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 text-xs font-bold">{lines.length}</span>
+              <span className="px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 text-xs font-bold shrink-0">{lines.length}</span>
             )}
           </div>
           {lines.length > 0 && (
@@ -487,7 +715,7 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
                   <ShoppingCart className="w-4 h-4" />
                 </span>
                 <div>
-                  <div className="text-base font-bold text-slate-900">Savat — {lines.length} xil tovar</div>
+                  <div className="text-base font-bold text-slate-900">{activeTitle} — {lines.length} xil tovar</div>
                   <div className="text-xs text-slate-500">Istalgan mahsulotni bosib narx, birlik va miqdorni tahrirlang</div>
                 </div>
               </div>
@@ -524,7 +752,9 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
               </span>
             </span>
             <span className="min-w-0">
-              <span className="block text-[11px] text-brand-200 leading-none">Savatni ko&apos;rish</span>
+              <span className="block text-[11px] text-brand-200 leading-none truncate">
+                {activeTitle}{workspace.tabs.length > 1 ? ` (${workspace.tabs.length} ta ochiq)` : " · Savatni ko'rish"}
+              </span>
               <span className="block text-base font-bold leading-tight truncate tabular-nums mt-0.5">{formatUZS(total)}</span>
             </span>
           </button>
@@ -539,7 +769,8 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
         </div>
       )}
       {showCart && !checkout && (
-        <Sheet title="Savat" onClose={() => setShowCart(false)}>
+        <Sheet title={`${activeTitle} (${lines.length} xil)`} onClose={() => setShowCart(false)}>
+          {workspace.tabs.length > 1 && <div className="pb-1">{parallelTabsBar}</div>}
           {cartPanel}
           {cartFooter}
         </Sheet>
@@ -571,10 +802,21 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
           onDone={(sale) => {
             setCheckout(false);
             setShowCart(false);
-            setCart([]);
-            setCustomer(null);
+            finishActiveTab("yakunlandi");
             setReceipt(sale);
             onDataChanged();
+            const pCfg = getPrinterConfig();
+            if (pCfg.autoPrint) {
+              (async () => {
+                try {
+                  const debt = sale.debt_amount > 0 ? await db.debts.filter((d) => d.sale_uuid === sale.client_uuid).first() : null;
+                  await printReceiptText(receiptText(sale, debt ?? null, pCfg.paperWidth), `Chek #${receiptNumber(sale)}`);
+                  toast("Chek printerga avtomatik yuborildi");
+                } catch (e) {
+                  toast(e instanceof Error ? e.message : "Avto-chop etishda xato", true);
+                }
+              })();
+            }
           }}
         />
       )}
@@ -588,8 +830,7 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
           onDone={(quote) => {
             setShowQuoteSheet(false);
             setShowCart(false);
-            setCart([]);
-            setCustomer(null);
+            finishActiveTab("smetaga saqlandi");
             setSavedQuote(quote);
             onDataChanged();
           }}

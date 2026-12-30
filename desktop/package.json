@@ -1,6 +1,6 @@
 {
   "name": "mebelpos-desktop",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "MebelPOS — Mebel zapchastlari do'koni uchun offline-first Windows Desktop dasturi",
   "main": "main.js",
   "private": true,
