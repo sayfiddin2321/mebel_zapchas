@@ -317,7 +317,7 @@ function Shell({ setPreview }: { setPreview: (on: boolean) => void }) {
 
       <header className="sticky top-0 z-20 bg-[#f3f6f6]/90 backdrop-blur-lg px-4 lg:px-6 pt-[max(12px,env(safe-area-inset-top))] pb-3 flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-lg font-bold leading-tight tracking-tight truncate">{user.shop_name || "MebelPOS"}</div>
+          <div className="text-lg font-bold leading-tight tracking-tight truncate">{user.shop_name || "SavdoPOS"}</div>
           <div className="flex items-center gap-1.5 text-xs text-slate-500 mt-0.5">
             <span className={`w-2 h-2 rounded-full ${status.dot}`} /> {status.text}
           </div>

@@ -22,7 +22,7 @@ class MockSMSProvider(BaseSMSProvider):
 
     def send(self, phone: str, message: str, sender_name: str = "") -> str:
         msg_id = f"mock-{uuid.uuid4().hex[:12]}"
-        logger.info("[MOCK SMS] To=%s | From=%s | Msg=%s | ID=%s", phone, sender_name or "MebelPOS", message, msg_id)
+        logger.info("[MOCK SMS] To=%s | From=%s | Msg=%s | ID=%s", phone, sender_name or "SavdoPOS", message, msg_id)
         return msg_id
 
 

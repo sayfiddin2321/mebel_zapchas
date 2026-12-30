@@ -49,8 +49,8 @@ export default function PrinterSettingsPanel({ onChanged }: { onChanged?: (cfg: 
   const testPrint = () =>
     run(async () => {
       const shop = getShopMeta();
-      const sample = buildTestReceiptText(shop?.name || "MebelPOS", cfg.paperWidth);
-      await printReceiptText(sample, "MebelPOS Sinov Cheki");
+      const sample = buildTestReceiptText(shop?.name || "SavdoPOS", cfg.paperWidth);
+      await printReceiptText(sample, "SavdoPOS Sinov Cheki");
       toast("Sinov cheki printerga yuborildi!");
     });
 

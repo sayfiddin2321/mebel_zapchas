@@ -362,7 +362,7 @@ function ProductSheet({ product, units, categories, canCost, onClose, onDone }: 
   return (
     <Sheet title={product ? "Mahsulotni tahrirlash" : "Yangi mahsulot"} onClose={onClose}>
       <Field label="Nomi">
-        <input value={form.name} onChange={set("name")} placeholder="Masalan: Petlya GTV" className={inputCls} />
+        <input value={form.name} onChange={set("name")} placeholder="Masalan: Mahsulot nomi" className={inputCls} />
       </Field>
       <div className="grid grid-cols-2 gap-2.5">
         <Field label="Shtrix-kod">

@@ -941,7 +941,7 @@ function QuoteCreateSheet({
         <input type="date" value={validUntil} onChange={(e) => setValidUntil(e.target.value)} className={inputCls} />
       </Field>
       <Field label="Izoh (ixtiyoriy)">
-        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Oshxona mebeli uchun" className={inputCls} />
+        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Masalan: Buyurtma izohi" className={inputCls} />
       </Field>
       <label className="flex items-center gap-2.5 text-sm font-medium p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950">
         <input type="checkbox" className="w-4 h-4" checked={isReserved} onChange={(e) => setIsReserved(e.target.checked)} />

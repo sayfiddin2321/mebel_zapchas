@@ -66,7 +66,7 @@ export default function StockInHistoryScreen({ onBack, refreshTick }: PageProps)
           onClick={() =>
             run(async () => {
               const res = await apiRaw("/reports/export/?type=stock_in&file_format=xlsx");
-              await saveBlob(await res.blob(), `mebelpos_kirim_${localDate()}.xlsx`);
+              await saveBlob(await res.blob(), `savdopos_kirim_${localDate()}.xlsx`);
             })
           }
         >

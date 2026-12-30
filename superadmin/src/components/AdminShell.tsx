@@ -53,7 +53,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `mebelpos_backup_${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `savdopos_backup_${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (e) {
@@ -80,7 +80,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
     <>
       <div className="p-5 border-b border-slate-800 flex items-center justify-between">
         <div>
-          <div className="text-xl font-bold tracking-tight text-white">MebelPOS</div>
+          <div className="text-xl font-bold tracking-tight text-white">SavdoPOS</div>
           <div className="text-xs text-slate-400 mt-0.5">Super Admin Panel</div>
         </div>
         <button
@@ -136,7 +136,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
       {/* Mobile Header */}
       <header className="md:hidden bg-slate-900 text-white px-4 py-3 flex items-center justify-between sticky top-0 z-30">
         <div>
-          <div className="font-bold text-base leading-tight">MebelPOS</div>
+          <div className="font-bold text-base leading-tight">SavdoPOS</div>
           <div className="text-[11px] text-slate-400">Super Admin</div>
         </div>
         <button

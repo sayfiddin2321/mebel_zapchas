@@ -175,8 +175,8 @@ SIMPLE_JWT = {
 }
 
 SPECTACULAR_SETTINGS = {
-    "TITLE": "MebelPOS Multi-Tenant ERP/POS API",
-    "DESCRIPTION": "Mebel zapchastlari do'konlari uchun offline-first savdo, ombor, nasiya-SMS va xodimlar boshqaruvi API",
+    "TITLE": "SavdoPOS Multi-Tenant ERP/POS API",
+    "DESCRIPTION": "Savdo do'konlari uchun offline-first savdo, ombor, nasiya-SMS va xodimlar boshqaruvi API",
     "VERSION": "1.0.0",
 }
 

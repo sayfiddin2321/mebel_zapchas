@@ -68,7 +68,7 @@ def build_template() -> bytes:
     ws = wb.active
     ws.title = "Mahsulotlar"
     ws.append(COLUMNS)
-    ws.append(["Petlya GTV", "478001000001", "Petlyalar", "dona", 8500, 12000, 11000, 450, 50, "A-01"])
+    ws.append(["Kran sharovoy 1/2", "478001000001", "Asosiy", "dona", 8500, 12000, 11000, 450, 50, "A-01"])
     for i, _ in enumerate(COLUMNS, start=1):
         ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = 18
     out = io.BytesIO()

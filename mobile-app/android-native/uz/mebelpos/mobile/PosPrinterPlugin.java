@@ -246,7 +246,7 @@ public class PosPrinterPlugin extends Plugin {
     @PluginMethod
     public void printSystem(PluginCall call) {
         final String html = call.getString("html", "");
-        final String jobName = call.getString("jobName", "MebelPOS Chek");
+        final String jobName = call.getString("jobName", "SavdoPOS Chek");
         if (html == null || html.isEmpty()) {
             call.reject("Chop etish uchun ma'lumot yo'q");
             return;

@@ -39,7 +39,7 @@ export default function LoginScreen({ expired, onLoggedIn }: {
           onClick={() => setLogoTaps((n) => n + 1)}
           className="w-20 h-20 mx-auto rounded-3xl shadow-lift mb-4 cursor-pointer select-none"
         />
-        <h1 className="text-3xl font-bold tracking-tight">MebelPOS</h1>
+        <h1 className="text-3xl font-bold tracking-tight">SavdoPOS</h1>
         <p className="text-sm text-brand-100 mt-1.5">
           Savdo, ombor va nasiya bitta ilovada
         </p>

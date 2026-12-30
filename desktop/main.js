@@ -86,7 +86,7 @@ if (!gotLock) {
 
     Menu.setApplicationMenu(null);
     mainWindow = new BrowserWindow({
-      title: "MebelPOS — Savdo va Ombor",
+      title: "SavdoPOS — Savdo va Ombor",
       width: 1320,
       height: 860,
       minWidth: 960,

@@ -42,9 +42,9 @@ export default function LoginPage() {
       <div className="w-full max-w-md bg-white rounded-2xl shadow-sm border border-slate-200 p-8">
         <div className="mb-6 text-center">
           <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-blue-600 text-white font-bold text-xl mb-3">
-            M
+            S
           </div>
-          <h1 className="text-2xl font-bold text-slate-900">MebelPOS Super Admin</h1>
+          <h1 className="text-2xl font-bold text-slate-900">SavdoPOS Super Admin</h1>
           <p className="text-sm text-slate-500 mt-1">
             Barcha do&apos;konlarni boshqarish markazi
           </p>

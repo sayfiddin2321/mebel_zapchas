@@ -24,7 +24,7 @@ function explainCameraError(err: unknown): string {
     return "Brauzerda kamera faqat HTTPS (yoki localhost) da va Android APK ilovada ochiladi. Hozir qo'lda shtrix-kod kiriting yoki APK orqali kiring.";
   }
   if (name === "NotAllowedError" || name === "PermissionDeniedError") {
-    return "Kamera ruxsati rad etildi. Telefon sozlamalari → Ilovalar → MebelPOS → Ruxsatlar → Kamera ni yoqing.";
+    return "Kamera ruxsati rad etildi. Telefon sozlamalari → Ilovalar → SavdoPOS → Ruxsatlar → Kamera ni yoqing.";
   }
   if (name === "NotFoundError" || name === "DevicesNotFoundError") {
     return "Ushbu qurilmada kamera topilmadi.";

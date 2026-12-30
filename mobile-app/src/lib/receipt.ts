@@ -20,7 +20,7 @@ export function receiptText(sale: LocalSale, debt?: LocalDebt | null, paperWidth
   const shop = getShopMeta();
   const net = sale.total_amount - sale.discount_amount;
   const line = "-".repeat(width);
-  const out = [center(shop?.name || "MebelPOS", width)];
+  const out = [center(shop?.name || "SavdoPOS", width)];
   if (shop?.address) out.push(...wrap(shop.address, width).map((l) => center(l, width)));
   if (shop?.phone) out.push(center(shop.phone, width));
   out.push(line, row(`Chek: #${receiptNumber(sale)}`, localDateTime(sale.sold_at), width));
@@ -101,7 +101,7 @@ export function quoteReceiptText(quote: LocalQuote, paperWidthMm: 58 | 80 = 58):
   const net = Math.max(0, quote.total_amount - quote.discount_amount);
   const line = "-".repeat(width);
   const out = [
-    center(shop?.name || "MebelPOS", width),
+    center(shop?.name || "SavdoPOS", width),
     center(quote.is_reserved ? "ZAKAZ (BRON)" : "SMETA / HISOB", width),
   ];
   if (shop?.phone) out.push(center(shop.phone, width));
@@ -128,7 +128,7 @@ export function quoteText(quote: LocalQuote): string {
   const usdRate = Number(shop?.usd_rate || 0);
   const lines: string[] = [
     `📋 ${quote.is_reserved ? "ZAKAZ (BRON)" : "SMETA / HISOB-KITOB"} #${quote.id ?? quote.client_uuid.slice(0, 6).toUpperCase()}`,
-    `🏪 ${shop?.name || "MebelPOS"}`,
+    `🏪 ${shop?.name || "SavdoPOS"}`,
   ];
   if (shop?.phone) lines.push(`📞 ${shop.phone}`);
   if (shop?.address) lines.push(`📍 ${shop.address}`);

@@ -185,7 +185,7 @@ export default function ShopsPage() {
                     value={form.shop_name}
                     onChange={(e) => setForm({ ...form, shop_name: e.target.value })}
                     className="w-full mt-1 px-3 py-2 border rounded-lg text-sm"
-                    placeholder="Masalan: Buxoro Furnitura"
+                    placeholder="Masalan: Baraka Savdo"
                   />
                 </div>
                 <div>

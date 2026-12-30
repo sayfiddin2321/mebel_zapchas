@@ -1,7 +1,7 @@
 {
   "name": "mebelpos-desktop",
-  "version": "1.1.0",
-  "description": "MebelPOS — Mebel zapchastlari do'koni uchun offline-first Windows Desktop dasturi",
+  "version": "1.2.0",
+  "description": "SavdoPOS — Do'konlar uchun offline-first Windows Desktop dasturi",
   "main": "main.js",
   "private": true,
   "scripts": {
@@ -12,7 +12,7 @@
   },
   "build": {
     "appId": "uz.mebelpos.desktop",
-    "productName": "MebelPOS",
+    "productName": "SavdoPOS",
     "directories": {
       "output": "dist"
     },
@@ -40,14 +40,14 @@
       "icon": "../mobile-app/public/icons/icon-512.png"
     },
     "portable": {
-      "artifactName": "MebelPOS-Desktop-${version}.exe"
+      "artifactName": "SavdoPOS-Desktop-${version}.exe"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "artifactName": "MebelPOS-Setup-${version}.exe"
+      "artifactName": "SavdoPOS-Setup-${version}.exe"
     }
   },
   "devDependencies": {

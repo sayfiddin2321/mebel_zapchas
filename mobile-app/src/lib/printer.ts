@@ -126,7 +126,7 @@ function printHtmlInBrowser(html: string) {
  * - Android APK: Bluetooth (ESC/POS rasm), Wi-Fi IP:9100, Tizim printeri yoki RawBT
  * - Windows Desktop / Web: tizim printeri (58mm/80mm formatda)
  */
-export async function printReceiptText(text: string, jobName = "MebelPOS Chek", override?: Partial<PrinterConfig>): Promise<void> {
+export async function printReceiptText(text: string, jobName = "SavdoPOS Chek", override?: Partial<PrinterConfig>): Promise<void> {
   const cfg = { ...getPrinterConfig(), ...override };
   const native = isNativeAndroid();
 
@@ -191,15 +191,15 @@ export function buildTestReceiptText(shopName: string, paperWidth: 58 | 80): str
   const now = new Date();
   const dt = `${String(now.getDate()).padStart(2, "0")}.${String(now.getMonth() + 1).padStart(2, "0")}.${now.getFullYear()} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
   return [
-    center(shopName || "MebelPOS"),
+    center(shopName || "SavdoPOS"),
     center("SINOV CHEKI / TEST"),
     line,
     `Sana: ${dt}`,
     `Qog'oz eni: ${paperWidth} mm`,
     line,
-    "Petlya GTV (o'zbek/ўзбек)",
+    "Mahsulot #1 (o'zbek/ўзбек)",
     " 2 dona x 15 000        30 000",
-    "Gazlift 100N kulrang",
+    "Mahsulot #2 (1 dona)",
     " 1 dona x 21 000        21 000",
     line,
     "JAMI:              51 000 so'm",

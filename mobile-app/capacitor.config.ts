@@ -7,7 +7,7 @@ const allowHttp = process.env.MEBELPOS_ALLOW_HTTP === "1" || process.env.MEBELPO
 
 const config: CapacitorConfig = {
   appId: "uz.mebelpos.mobile",
-  appName: "MebelPOS",
+  appName: "SavdoPOS",
   webDir: "dist",
   server: {
     androidScheme: "https",

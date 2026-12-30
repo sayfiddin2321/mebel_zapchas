@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       domain:
-        description: "Domeningiz (masalan mebelpos.uz)"
+        description: "Domeningiz (masalan exam-eclexem.uz)"
         required: true
       version_name:
         description: "Versiya nomi (masalan 1.1.0)"
@@ -84,17 +84,17 @@ jobs:
             -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
             -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
             -Pandroid.injected.signing.key.password="$KEYSTORE_PASSWORD"
-          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/mebelpos-$VERSION_NAME.apk"
-          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify "$RUNNER_TEMP/mebelpos-$VERSION_NAME.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/savdopos-$VERSION_NAME.apk"
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify "$RUNNER_TEMP/savdopos-$VERSION_NAME.apk"
           echo "Super Admin > APK versiyalar bo'limiga APK faylni yuklang: versiya nomi **$VERSION_NAME**, versiya kodi **$VERSION_CODE**" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: mebelpos-android-apk
-          path: ${{ runner.temp }}/mebelpos-*.apk
+          name: savdopos-android-apk
+          path: ${{ runner.temp }}/savdopos-*.apk
       - name: Releases bo'limiga qo'yish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$VERSION_NAME" "$RUNNER_TEMP/mebelpos-$VERSION_NAME.apk" --target "$GITHUB_SHA" --title "MebelPOS $VERSION_NAME" --notes "Versiya kodi: $VERSION_CODE. Server: $DOMAIN" \
-            || gh release upload "v$VERSION_NAME" "$RUNNER_TEMP/mebelpos-$VERSION_NAME.apk" --clobber
+          gh release create "v$VERSION_NAME" "$RUNNER_TEMP/savdopos-$VERSION_NAME.apk" --target "$GITHUB_SHA" --title "SavdoPOS $VERSION_NAME" --notes "Versiya kodi: $VERSION_CODE. Server: $DOMAIN" \
+            || gh release upload "v$VERSION_NAME" "$RUNNER_TEMP/savdopos-$VERSION_NAME.apk" --clobber

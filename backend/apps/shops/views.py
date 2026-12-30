@@ -188,7 +188,7 @@ class DownloadLatestApkView(APIView):
         return FileResponse(
             release.apk_file.open("rb"),
             as_attachment=True,
-            filename=f"mebelpos-v{release.version_name}.apk",
+            filename=f"savdopos-v{release.version_name}.apk",
             content_type="application/vnd.android.package-archive",
         )
 
@@ -275,5 +275,5 @@ class TriggerBackupView(APIView):
         )
         timestamp = timezone.now().strftime("%Y%m%d_%H%M%S")
         resp = HttpResponse(buf.getvalue(), content_type="application/json")
-        resp["Content-Disposition"] = f'attachment; filename="mebelpos_backup_{timestamp}.json"'
+        resp["Content-Disposition"] = f'attachment; filename="savdopos_backup_{timestamp}.json"'
         return resp

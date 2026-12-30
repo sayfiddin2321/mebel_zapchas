@@ -59,7 +59,7 @@ export default function MoreScreen({ user, pendingCount, failedCount, onOpen, on
   const exportExcel = (type: string) =>
     run(async () => {
       const res = await apiRaw(`/reports/export/?type=${type}&file_format=xlsx`);
-      await saveBlob(await res.blob(), `mebelpos_${type}_${localDate()}.xlsx`);
+      await saveBlob(await res.blob(), `savdopos_${type}_${localDate()}.xlsx`);
     });
 
   const checkUpdate = () =>
