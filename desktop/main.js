@@ -84,15 +84,39 @@ if (!gotLock) {
     const started = await startStaticServer(webDir);
     staticServer = started.server;
 
-    // Savdo tugashi bilan standart Windows printeriga so'ramasdan to'g'ridan-to'g'ri chek chiqarish
+    // Windows'dagi barcha printerlar ro'yxatini olish
+    ipcMain.handle("savdo:list-printers", async () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return [];
+      const list = await mainWindow.webContents.getPrintersAsync();
+      return list.map((p) => ({
+        name: p.name,
+        displayName: p.displayName || p.name,
+        isDefault: Boolean(p.isDefault),
+      }));
+    });
+
+    // Savdo tugashi bilan tanlangan (yoki avtomatik Xprinter/POS) printerga so'ramasdan darhol chek chiqarish
     ipcMain.handle("savdo:print-silent", async (_event, payload) => {
-      const { html } = payload || {};
+      const { html, paperWidthMm = 80, deviceName = "" } = payload || {};
       if (!html) return { ok: false, error: "Chek matni bo'sh" };
+
+      let targetDevice = String(deviceName || "").trim();
+      if (!targetDevice && mainWindow && !mainWindow.isDestroyed()) {
+        try {
+          const printers = await mainWindow.webContents.getPrintersAsync();
+          const thermal = printers.find((p) => /xprinter|xp-?58|xp-?80|pos-?58|pos-?80|rongta|zywell|thermal|receipt/i.test(p.name));
+          if (thermal && paperWidthMm !== 210) {
+            targetDevice = thermal.name;
+          }
+        } catch {}
+      }
+
       return new Promise((resolve) => {
+        const winWidth = paperWidthMm === 210 ? 794 : paperWidthMm === 80 ? 302 : 219;
         const printWin = new BrowserWindow({
           show: false,
-          width: 800,
-          height: 1000,
+          width: winWidth,
+          height: 900,
           webPreferences: { contextIsolation: true, nodeIntegration: false },
         });
         const cleanup = () => {
@@ -100,18 +124,41 @@ if (!gotLock) {
             if (!printWin.isDestroyed()) printWin.close();
           } catch {}
         };
-        printWin.webContents.once("did-finish-load", () => {
-          printWin.webContents.print(
-            {
+        printWin.webContents.once("did-finish-load", async () => {
+          try {
+            const opts = {
               silent: true,
               printBackground: true,
               copies: 1,
-            },
-            (success, failureReason) => {
-              cleanup();
-              resolve(success ? { ok: true } : { ok: false, error: failureReason || "Printer javob bermadi" });
+              margins: { marginType: "none" },
+            };
+            if (targetDevice) {
+              opts.deviceName = targetDevice;
             }
-          );
+            // 58mm / 80mm termoprinterlarda ortiqcha oq qog'oz chiqmasligi uchun aniq balandlikni o'lchaymiz
+            if (paperWidthMm !== 210) {
+              const heightPx = await printWin.webContents.executeJavaScript(
+                "Math.ceil(Math.max(document.body.scrollHeight, document.documentElement.scrollHeight))"
+              );
+              // 1px (96dpi) ≈ 264.6 mikron + 12mm pastki qirqish zaxirasi
+              const heightMicrons = Math.max(50000, Math.round(heightPx * 265) + 12000);
+              opts.pageSize = {
+                width: paperWidthMm * 1000,
+                height: heightMicrons,
+              };
+            }
+            printWin.webContents.print(opts, (success, failureReason) => {
+              cleanup();
+              resolve(
+                success
+                  ? { ok: true, printer: targetDevice || "default" }
+                  : { ok: false, error: failureReason || "Printer javob bermadi" }
+              );
+            });
+          } catch (err) {
+            cleanup();
+            resolve({ ok: false, error: err?.message || "Chop etishda xato" });
+          }
         });
         printWin.webContents.once("did-fail-load", (_e, _c, desc) => {
           cleanup();

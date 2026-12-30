@@ -1,13 +1,15 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Bluetooth, Check, Printer, RefreshCw, Wifi } from "lucide-react";
 import {
   getPrinterConfig,
   isElectronDesktop,
   isNativeAndroid,
+  listDesktopPrinters,
   listPairedBluetoothPrinters,
   printTestReceipt,
   savePrinterConfig,
   type BluetoothPrinterDevice,
+  type DesktopPrinterDevice,
   type PrinterConfig,
   type PrinterMode,
 } from "../lib/printer";
@@ -33,8 +35,15 @@ export default function PrinterSettingsPanel({ onChanged }: { onChanged?: (cfg: 
   const desktop = isElectronDesktop();
   const [cfg, setCfg] = useState<PrinterConfig>(getPrinterConfig);
   const [devices, setDevices] = useState<BluetoothPrinterDevice[]>([]);
+  const [winPrinters, setWinPrinters] = useState<DesktopPrinterDevice[]>([]);
   const [searched, setSearched] = useState(false);
   const { busy, run } = useBusy();
+
+  useEffect(() => {
+    if (desktop) {
+      listDesktopPrinters().then(setWinPrinters).catch(() => undefined);
+    }
+  }, [desktop]);
 
   const update = (patch: Partial<PrinterConfig>) => {
     const next = savePrinterConfig(patch);
@@ -145,6 +154,66 @@ export default function PrinterSettingsPanel({ onChanged }: { onChanged?: (cfg: 
           </div>
         </div>
       </div>
+
+      {/* Windows Desktop: kompyuterdagi printerlardan birini tanlash */}
+      {desktop && (
+        <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5 min-w-0">
+              <Printer className="w-4 h-4 text-brand-600 shrink-0" />
+              <span className="truncate">
+                {cfg.desktopPrinter ? `Tanlangan: ${cfg.desktopPrinter}` : "Avtomatik (Xprinter / standart printer)"}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => listDesktopPrinters().then(setWinPrinters)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white border border-slate-200 hover:border-brand-300 text-xs font-bold text-slate-700 shrink-0"
+            >
+              <RefreshCw className="w-3 h-3" /> Yangilash
+            </button>
+          </div>
+          {winPrinters.length > 0 && (
+            <div className="space-y-1 max-h-44 overflow-y-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  update({ desktopPrinter: "" });
+                  toast("Avtomatik printer tanlandi");
+                }}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left text-xs font-bold transition ${
+                  !cfg.desktopPrinter ? "border-emerald-500 bg-emerald-50 text-emerald-900" : "border-slate-200 bg-white hover:border-brand-300"
+                }`}
+              >
+                <span>Avtomatik (Xprinter / standart)</span>
+                {!cfg.desktopPrinter && <Check className="w-4 h-4 text-emerald-600 shrink-0" />}
+              </button>
+              {winPrinters.map((p) => {
+                const selected = cfg.desktopPrinter === p.name;
+                return (
+                  <button
+                    key={p.name}
+                    type="button"
+                    onClick={() => {
+                      update({ desktopPrinter: p.name });
+                      toast(`${p.displayName} asosiy chek printeri qilib tanlandi`);
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition ${
+                      selected ? "border-emerald-500 bg-emerald-50 text-emerald-900" : "border-slate-200 bg-white hover:border-brand-300"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold truncate">{p.displayName}</div>
+                      {p.isDefault && <div className="text-[10px] text-slate-400">Windows standart printeri</div>}
+                    </div>
+                    {selected && <Check className="w-4 h-4 text-emerald-600 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Bluetooth tanlash (Android APK) */}
       {cfg.mode === "BLUETOOTH" && native && (

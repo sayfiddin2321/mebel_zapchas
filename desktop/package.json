@@ -1,6 +1,6 @@
 {
   "name": "mebelpos-desktop",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "SavdoPOS — Do'konlar uchun offline-first Windows Desktop dasturi",
   "main": "main.js",
   "private": true,

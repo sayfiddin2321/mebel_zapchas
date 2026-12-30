@@ -18,10 +18,17 @@ export interface PrinterConfig {
   paperWidth: PaperWidth;
   btAddress: string;
   btName: string;
+  desktopPrinter: string;
   netHost: string;
   netPort: number;
   autoPrint: boolean;
   copies: 1 | 2;
+}
+
+export interface DesktopPrinterDevice {
+  name: string;
+  displayName: string;
+  isDefault: boolean;
 }
 
 export interface BluetoothPrinterDevice {
@@ -38,7 +45,8 @@ interface PosPrinterNativePlugin {
 
 interface SavdoDesktopBridge {
   isDesktop: boolean;
-  printSilent(html: string, paperWidthMm: number, copies: number): Promise<{ ok: boolean; error?: string }>;
+  listPrinters(): Promise<DesktopPrinterDevice[]>;
+  printSilent(html: string, paperWidthMm: number, deviceName?: string): Promise<{ ok: boolean; printer?: string; error?: string }>;
 }
 
 declare global {
@@ -61,6 +69,7 @@ export function getPrinterConfig(): PrinterConfig {
     paperWidth: isNativeAndroid() ? 58 : 80,
     btAddress: "",
     btName: "",
+    desktopPrinter: "",
     netHost: "",
     netPort: 9100,
     autoPrint: true, // Savdo tugashi bilan darhol chek chiqarish
@@ -75,6 +84,7 @@ export function getPrinterConfig(): PrinterConfig {
       paperWidth: raw.paperWidth === 210 ? 210 : raw.paperWidth === 80 ? 80 : 58,
       btAddress: typeof raw.btAddress === "string" ? raw.btAddress : "",
       btName: typeof raw.btName === "string" ? raw.btName : "",
+      desktopPrinter: typeof raw.desktopPrinter === "string" ? raw.desktopPrinter : "",
       netHost: typeof raw.netHost === "string" ? raw.netHost : "",
       netPort: Number(raw.netPort) > 0 ? Number(raw.netPort) : 9100,
       autoPrint: isV2 ? Boolean(raw.autoPrint) : true,
@@ -102,7 +112,13 @@ export function printerSummary(cfg = getPrinterConfig()): string {
     return cfg.netHost ? `Wi-Fi ${cfg.netHost} · ${w}` : `Wi-Fi printer (${w})`;
   }
   if (cfg.mode === "RAWBT") return `RawBT · ${w}`;
-  return isElectronDesktop() ? `Avto-printer · ${w}` : `Tizim printeri · ${w}`;
+  if (isElectronDesktop()) return `${cfg.desktopPrinter || "Avto-printer"} · ${w}`;
+  return `Tizim printeri · ${w}`;
+}
+
+export async function listDesktopPrinters(): Promise<DesktopPrinterDevice[]> {
+  if (!isElectronDesktop() || !window.savdoDesktop?.listPrinters) return [];
+  return window.savdoDesktop.listPrinters();
 }
 
 export async function listPairedBluetoothPrinters(): Promise<BluetoothPrinterDevice[]> {
@@ -201,9 +217,9 @@ export async function printDocument(opts: {
     return "silent";
   }
 
-  // Windows Desktop (Electron): so'ramasdan darhol standart printerdan chiqaradi!
+  // Windows Desktop (Electron): so'ramasdan darhol tanlangan (yoki Xprinter) printerdan chiqaradi!
   if (isElectronDesktop() && window.savdoDesktop) {
-    const res = await window.savdoDesktop.printSilent(html, cfg.paperWidth, cfg.copies);
+    const res = await window.savdoDesktop.printSilent(html, cfg.paperWidth, cfg.desktopPrinter);
     if (!res.ok) throw new Error(res.error || "Printerga yuborib bo'lmadi");
     return "silent";
   }
