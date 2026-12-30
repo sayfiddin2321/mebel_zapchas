@@ -5,7 +5,7 @@ import { api, apiRaw } from "../lib/api";
 import { can, getShopMeta, type AuthUser } from "../lib/sync";
 import { saveBlob } from "../lib/files";
 import { formatUZS, matchesSearch, parseNum, round2, round3 } from "../lib/util";
-import { ask, Btn, cardCls, Chip, confirmAsk, Empty, Field, inputCls, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
+import { ask, Btn, Chip, confirmAsk, Empty, Field, inputCls, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
 import { useItemLines } from "../components/ItemLines";
 import Scanner from "../components/Scanner";
 
@@ -103,60 +103,93 @@ export default function InventoryScreen({ user, onDataChanged, refreshTick }: Pr
         ))}
       </div>
 
-      {filtered.length === 0 && <Empty>Mahsulot topilmadi</Empty>}
-      <div className="grid gap-2.5 lg:grid-cols-2 xl:grid-cols-3">
-        {shown.map((p) => {
-          const low = p.stock_qty <= p.min_stock;
-          return (
-            <div key={p.client_uuid} className={`${cardCls} space-y-2.5`}>
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-sm font-bold text-slate-900">{p.name}</div>
-                  <div className="flex flex-wrap items-center gap-2 mt-1">
-                    {p.warehouse_location && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 text-xs font-semibold">
-                        <MapPin className="w-3 h-3" /> {p.warehouse_location}
-                      </span>
-                    )}
-                    {p.barcode && <span className="text-xs font-mono text-slate-400">#{p.barcode}</span>}
-                  </div>
-                </div>
-                <span className={`px-2.5 py-1 rounded-xl text-xs font-bold shrink-0 ${low ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}`}>
-                  {p.stock_qty} {p.base_unit_name}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                <div className="text-xs text-slate-500">
-                  Sotish: <b className="text-slate-900">{formatUZS(p.sell_price)}</b>
-                  {p.price_currency === "USD" && p.sell_price_usd != null && (
-                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold text-[11px]">
-                      ${p.sell_price_usd}
-                    </span>
-                  )}
-                  {canCost && p.cost_price !== null && (
-                    <div>
-                      Kelish: {formatUZS(p.cost_price)}
-                      {p.price_currency === "USD" && p.cost_price_usd != null ? ` ($${p.cost_price_usd})` : ""}
-                    </div>
-                  )}
-                </div>
-                <div className="flex gap-1.5 shrink-0">
-                  {canManage && (
-                    <Btn small tone="gray" aria-label="Tahrirlash" onClick={() => setEditing(p)}>
-                      <Pencil className="w-3.5 h-3.5" />
-                    </Btn>
-                  )}
-                  {canStockIn && (
-                    <Btn small tone="gray" className="!text-emerald-700 !bg-emerald-50" onClick={() => setStockIn(p)}>
-                      Kirim
-                    </Btn>
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+      {filtered.length === 0 ? (
+        <Empty>Mahsulot topilmadi</Empty>
+      ) : (
+        <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden">
+          <div className="overflow-x-auto thin-scroll">
+            <table className="w-full text-left border-collapse min-w-[640px]">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  <th className="py-3 pl-4 pr-2 w-10">#</th>
+                  <th className="py-3 px-3">Mahsulot nomi</th>
+                  <th className="py-3 px-3">Ombordagi joyi</th>
+                  <th className="py-3 px-3 text-right">Qoldiq</th>
+                  {canCost && <th className="py-3 px-3 text-right">Kelish narxi</th>}
+                  <th className="py-3 px-3 text-right">Sotish narxi</th>
+                  {(canManage || canStockIn) && <th className="py-3 pl-3 pr-4 text-right">Amallar</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {shown.map((p, idx) => {
+                  const low = p.stock_qty <= p.min_stock;
+                  return (
+                    <tr key={p.client_uuid} className="hover:bg-brand-50/35 transition">
+                      <td className="py-2.5 pl-4 pr-2 text-xs font-semibold text-slate-400 tabular-nums">{idx + 1}</td>
+                      <td className="py-2.5 px-3">
+                        <div className="font-bold text-slate-900 leading-tight">{p.name}</div>
+                        {p.barcode && <div className="text-[11px] font-mono text-slate-400 mt-0.5">#{p.barcode}</div>}
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        {p.warehouse_location ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 text-xs font-semibold">
+                            <MapPin className="w-3 h-3" /> {p.warehouse_location}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-300">—</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <span className={`inline-block px-2.5 py-1 rounded-xl text-xs font-bold tabular-nums ${low ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}`}>
+                          {p.stock_qty} {p.base_unit_name}
+                        </span>
+                      </td>
+                      {canCost && (
+                        <td className="py-2.5 px-3 text-right text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                          {p.cost_price !== null ? (
+                            <>
+                              {formatUZS(p.cost_price)}
+                              {p.price_currency === "USD" && p.cost_price_usd != null && (
+                                <span className="block text-[11px] text-slate-400">${p.cost_price_usd}</span>
+                              )}
+                            </>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      )}
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <span className="font-bold text-slate-900 tabular-nums">{formatUZS(p.sell_price)}</span>
+                        {p.price_currency === "USD" && p.sell_price_usd != null && (
+                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold text-[11px]">
+                            ${p.sell_price_usd}
+                          </span>
+                        )}
+                      </td>
+                      {(canManage || canStockIn) && (
+                        <td className="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            {canManage && (
+                              <Btn small tone="gray" aria-label="Tahrirlash" onClick={() => setEditing(p)}>
+                                <Pencil className="w-3.5 h-3.5" />
+                              </Btn>
+                            )}
+                            {canStockIn && (
+                              <Btn small tone="gray" className="!text-emerald-700 !bg-emerald-50 hover:!bg-emerald-100" onClick={() => setStockIn(p)}>
+                                Kirim
+                              </Btn>
+                            )}
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
       {more}
 
       {editing && (

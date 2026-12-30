@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Banknote, ChevronDown, CreditCard, Eye, EyeOff, HandCoins, MapPin, Maximize2, Minimize2, Minus, Pencil, Plus, ScanLine, Wallet, ShoppingCart, Trash2, UserRound, X } from "lucide-react";
+import { Banknote, ChevronDown, CreditCard, Eye, EyeOff, HandCoins, MapPin, Maximize2, Minimize2, Minus, Pencil, Plus, Printer, ScanLine, Wallet, ShoppingCart, Trash2, UserRound, X } from "lucide-react";
 import { db, enqueueOp, makeUuid, type LocalCategory, type LocalCustomer, type LocalProduct, type LocalQuote, type LocalSale, type PaymentType } from "../lib/db";
 import { can, getShopMeta, type AuthUser } from "../lib/sync";
 import { addDays, formatUZS, localDate, matchesSearch, normalizePhone, parseNum, round2, round3 } from "../lib/util";
 import { pulseElement } from "../lib/motion";
-import { getPrinterConfig, printReceiptText } from "../lib/printer";
-import { receiptNumber, receiptText } from "../lib/receipt";
+import { getPrinterConfig, printSaleReceipt } from "../lib/printer";
 import { ask, Avatar, Btn, Chip, confirmAsk, Empty, Field, inputCls, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
 import ReceiptSheet from "../components/ReceiptSheet";
 import Scanner from "../components/Scanner";
@@ -97,6 +96,7 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
   const [category, setCategory] = useState<number | null>(null);
   const [scanning, setScanning] = useState(false);
   const [receipt, setReceipt] = useState<LocalSale | null>(null);
+  const [lastSale, setLastSale] = useState<LocalSale | null>(null);
   const [showQuoteSheet, setShowQuoteSheet] = useState(false);
   const [savedQuote, setSavedQuote] = useState<LocalQuote | null>(null);
 
@@ -589,6 +589,16 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
       >
         <Plus className="w-3.5 h-3.5" /> {workspace.tabs.length === 1 ? "2-savdo" : "Yangi savdo"}
       </button>
+      {lastSale && (
+        <button
+          type="button"
+          onClick={() => setReceipt(lastSale)}
+          className="inline-flex items-center gap-1 px-3 py-2 rounded-2xl border border-slate-200 bg-white hover:border-brand-300 text-slate-700 text-xs font-bold whitespace-nowrap shrink-0 transition ml-auto"
+          title="Oxirgi chekni ko'rish, qayta chop etish yoki Telegram/WhatsApp ga yuborish"
+        >
+          <Printer className="w-3.5 h-3.5 text-brand-600" /> Oxirgi chek
+        </button>
+      )}
     </div>
   );
 
@@ -803,19 +813,23 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
             setCheckout(false);
             setShowCart(false);
             finishActiveTab("yakunlandi");
-            setReceipt(sale);
+            setLastSale(sale);
             onDataChanged();
             const pCfg = getPrinterConfig();
             if (pCfg.autoPrint) {
+              // Avtomatik chek: qo'shimcha chek oynasini so'ramasdan darhol printerga yuboradi
               (async () => {
                 try {
                   const debt = sale.debt_amount > 0 ? await db.debts.filter((d) => d.sale_uuid === sale.client_uuid).first() : null;
-                  await printReceiptText(receiptText(sale, debt ?? null, pCfg.paperWidth), `Chek #${receiptNumber(sale)}`);
-                  toast("Chek printerga avtomatik yuborildi");
+                  const mode = await printSaleReceipt(sale, debt ?? null);
+                  toast(mode === "silent" ? "Chek darhol printerdan chiqarildi!" : "Chek chop etishga yuborildi");
                 } catch (e) {
-                  toast(e instanceof Error ? e.message : "Avto-chop etishda xato", true);
+                  toast(e instanceof Error ? e.message : "Chek chiqarishda xato", true);
+                  setReceipt(sale);
                 }
               })();
+            } else {
+              setReceipt(sale);
             }
           }}
         />

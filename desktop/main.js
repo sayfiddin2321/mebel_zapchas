@@ -1,4 +1,4 @@
-const { app, BrowserWindow, session, shell, Menu } = require("electron");
+const { app, BrowserWindow, ipcMain, session, shell, Menu } = require("electron");
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
@@ -84,6 +84,43 @@ if (!gotLock) {
     const started = await startStaticServer(webDir);
     staticServer = started.server;
 
+    // Savdo tugashi bilan standart Windows printeriga so'ramasdan to'g'ridan-to'g'ri chek chiqarish
+    ipcMain.handle("savdo:print-silent", async (_event, payload) => {
+      const { html } = payload || {};
+      if (!html) return { ok: false, error: "Chek matni bo'sh" };
+      return new Promise((resolve) => {
+        const printWin = new BrowserWindow({
+          show: false,
+          width: 800,
+          height: 1000,
+          webPreferences: { contextIsolation: true, nodeIntegration: false },
+        });
+        const cleanup = () => {
+          try {
+            if (!printWin.isDestroyed()) printWin.close();
+          } catch {}
+        };
+        printWin.webContents.once("did-finish-load", () => {
+          printWin.webContents.print(
+            {
+              silent: true,
+              printBackground: true,
+              copies: 1,
+            },
+            (success, failureReason) => {
+              cleanup();
+              resolve(success ? { ok: true } : { ok: false, error: failureReason || "Printer javob bermadi" });
+            }
+          );
+        });
+        printWin.webContents.once("did-fail-load", (_e, _c, desc) => {
+          cleanup();
+          resolve({ ok: false, error: desc || "Chek yuklanmadi" });
+        });
+        printWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+      });
+    });
+
     Menu.setApplicationMenu(null);
     mainWindow = new BrowserWindow({
       title: "SavdoPOS — Savdo va Ombor",
@@ -94,6 +131,7 @@ if (!gotLock) {
       backgroundColor: "#f3f6f6",
       icon: getIconPath(),
       webPreferences: {
+        preload: path.join(__dirname, "preload.js"),
         contextIsolation: true,
         nodeIntegration: false,
       },

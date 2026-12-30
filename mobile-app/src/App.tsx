@@ -344,7 +344,7 @@ function Shell({ setPreview }: { setPreview: (on: boolean) => void }) {
             Obuna muddati tugagan. Ma&apos;lumotlarni ko&apos;rish mumkin, yangi amallar obuna uzaytirilgach yuboriladi.
           </div>
         )}
-        {release && (
+        {release && Capacitor.isNativePlatform() && (
           <div className="p-3.5 rounded-2xl bg-brand-100 text-brand-900 text-xs font-semibold flex items-center justify-between gap-3">
             <span>
               Yangi versiya v{release.version_name}

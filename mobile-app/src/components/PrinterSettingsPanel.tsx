@@ -1,28 +1,36 @@
 import { useState } from "react";
 import { Bluetooth, Check, Printer, RefreshCw, Wifi } from "lucide-react";
 import {
-  buildTestReceiptText,
   getPrinterConfig,
+  isElectronDesktop,
   isNativeAndroid,
   listPairedBluetoothPrinters,
-  printReceiptText,
+  printTestReceipt,
   savePrinterConfig,
   type BluetoothPrinterDevice,
   type PrinterConfig,
   type PrinterMode,
 } from "../lib/printer";
+import type { PaperWidth } from "../lib/receipt";
 import { getShopMeta } from "../lib/sync";
 import { Btn, Field, inputCls, toast, useBusy } from "./ui";
 
 const MODES: { id: PrinterMode; label: string; desc: string; androidOnly?: boolean }[] = [
   { id: "BLUETOOTH", label: "Bluetooth", desc: "Xprinter / 58-80mm (APK)", androidOnly: true },
   { id: "NETWORK", label: "Wi-Fi / LAN", desc: "IP manzil (9100 port)", androidOnly: true },
-  { id: "SYSTEM", label: "Tizim (USB/PDF)", desc: "Kompyuter, USB, Wi-Fi" },
+  { id: "SYSTEM", label: "Tizim (USB/A4)", desc: "Kompyuter, USB, Wi-Fi" },
   { id: "RAWBT", label: "RawBT", desc: "RawBT ilovasi orqali", androidOnly: true },
+];
+
+const PAPERS: { value: PaperWidth; label: string }[] = [
+  { value: 58, label: "58 mm" },
+  { value: 80, label: "80 mm" },
+  { value: 210, label: "A4" },
 ];
 
 export default function PrinterSettingsPanel({ onChanged }: { onChanged?: (cfg: PrinterConfig) => void }) {
   const native = isNativeAndroid();
+  const desktop = isElectronDesktop();
   const [cfg, setCfg] = useState<PrinterConfig>(getPrinterConfig);
   const [devices, setDevices] = useState<BluetoothPrinterDevice[]>([]);
   const [searched, setSearched] = useState(false);
@@ -49,8 +57,7 @@ export default function PrinterSettingsPanel({ onChanged }: { onChanged?: (cfg: 
   const testPrint = () =>
     run(async () => {
       const shop = getShopMeta();
-      const sample = buildTestReceiptText(shop?.name || "SavdoPOS", cfg.paperWidth);
-      await printReceiptText(sample, "SavdoPOS Sinov Cheki");
+      await printTestReceipt(shop?.name || "SavdoPOS");
       toast("Sinov cheki printerga yuborildi!");
     });
 
@@ -64,52 +71,58 @@ export default function PrinterSettingsPanel({ onChanged }: { onChanged?: (cfg: 
             <Printer className="w-4 h-4" />
           </span>
           <div>
-            <div className="text-sm font-bold text-slate-900">Chek printeri (58mm / 80mm)</div>
+            <div className="text-sm font-bold text-slate-900">Chek printeri (58mm / 80mm / A4)</div>
             <div className="text-[11px] text-slate-500">
-              {native ? "Telefondan Bluetooth, Wi-Fi yoki USB orqali chek chiqarish" : "Kompyuter va brauzer printeri"}
+              {native
+                ? "Telefondan Bluetooth, Wi-Fi yoki USB orqali to'q qora chek"
+                : desktop
+                  ? "Windows Desktop: so'ramasdan to'g'ridan-to'g'ri standart printerga chiqaradi"
+                  : "Brauzerda chek formati (so'ramasdan chiqarish uchun Desktop dasturidan foydalaning)"}
             </div>
           </div>
         </div>
       </div>
 
       {/* Printer turi */}
-      <div className={`grid gap-1.5 ${visibleModes.length >= 4 ? "grid-cols-2" : visibleModes.length === 1 ? "grid-cols-1" : "grid-cols-2"}`}>
-        {visibleModes.map((m) => {
-          const active = cfg.mode === m.id;
-          return (
-            <button
-              key={m.id}
-              type="button"
-              onClick={() => update({ mode: m.id })}
-              className={`text-left p-2.5 rounded-2xl border transition ${
-                active ? "border-brand-600 bg-brand-50/70 ring-1 ring-brand-500" : "border-slate-200 bg-slate-50/60 hover:bg-white"
-              }`}
-            >
-              <div className="flex items-center justify-between gap-1">
-                <span className={`text-xs font-bold ${active ? "text-brand-800" : "text-slate-800"}`}>{m.label}</span>
-                {active && <Check className="w-3.5 h-3.5 text-brand-600" />}
-              </div>
-              <div className="text-[11px] text-slate-500 mt-0.5 leading-tight">{m.desc}</div>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Qog'oz eni va nusxa soni */}
-      <div className="grid grid-cols-2 gap-2.5">
-        <div>
-          <span className="block text-xs font-semibold text-slate-600 mb-1">Qog&apos;oz eni</span>
-          <div className="grid grid-cols-2 gap-1.5">
-            {([58, 80] as const).map((w) => (
+      {visibleModes.length > 1 && (
+        <div className="grid grid-cols-2 gap-1.5">
+          {visibleModes.map((m) => {
+            const active = cfg.mode === m.id;
+            return (
               <button
-                key={w}
+                key={m.id}
                 type="button"
-                onClick={() => update({ paperWidth: w })}
-                className={`py-2 rounded-xl text-xs font-bold transition ${
-                  cfg.paperWidth === w ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                onClick={() => update({ mode: m.id })}
+                className={`text-left p-2.5 rounded-2xl border transition ${
+                  active ? "border-brand-600 bg-brand-50/70 ring-1 ring-brand-500" : "border-slate-200 bg-slate-50/60 hover:bg-white"
                 }`}
               >
-                {w} mm
+                <div className="flex items-center justify-between gap-1">
+                  <span className={`text-xs font-bold ${active ? "text-brand-800" : "text-slate-800"}`}>{m.label}</span>
+                  {active && <Check className="w-3.5 h-3.5 text-brand-600" />}
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5 leading-tight">{m.desc}</div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Qog'oz eni va nusxa soni */}
+      <div className="grid grid-cols-[1.3fr_1fr] gap-2.5">
+        <div>
+          <span className="block text-xs font-semibold text-slate-600 mb-1">Qog&apos;oz formati</span>
+          <div className="grid grid-cols-3 gap-1.5">
+            {PAPERS.map((p) => (
+              <button
+                key={p.value}
+                type="button"
+                onClick={() => update({ paperWidth: p.value })}
+                className={`py-2 rounded-xl text-xs font-bold transition ${
+                  cfg.paperWidth === p.value ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                }`}
+              >
+                {p.label}
               </button>
             ))}
           </div>
@@ -134,34 +147,25 @@ export default function PrinterSettingsPanel({ onChanged }: { onChanged?: (cfg: 
       </div>
 
       {/* Bluetooth tanlash (Android APK) */}
-      {cfg.mode === "BLUETOOTH" && (
+      {cfg.mode === "BLUETOOTH" && native && (
         <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5 min-w-0">
               <Bluetooth className="w-4 h-4 text-blue-600 shrink-0" />
               <span className="truncate">{cfg.btName ? `Tanlangan: ${cfg.btName}` : "Bluetooth printer tanlanmagan"}</span>
             </div>
-            {native && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={scanBluetooth}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shrink-0 disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${busy ? "animate-spin" : ""}`} /> Qidirish
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={scanBluetooth}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shrink-0 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${busy ? "animate-spin" : ""}`} /> Qidirish
+            </button>
           </div>
-          {!native && (
-            <p className="text-[11px] text-slate-500">
-              To&apos;g&apos;ridan-to&apos;g&apos;ri Bluetooth printer ulash Android APK ilovada ishlaydi. Kompyuterda «Tizim (USB/PDF)» rejimidan foydalaning.
-            </p>
-          )}
-          {native && (
-            <p className="text-[11px] text-slate-500">
-              1) Avval telefonning Bluetooth sozlamasidan printerni ulang (kod odatda <b>0000</b> yoki <b>1234</b>). 2) So&apos;ng «Qidirish» tugmasini bosib printerni tanlang.
-            </p>
-          )}
+          <p className="text-[11px] text-slate-500">
+            1) Avval telefonning Bluetooth sozlamasidan printerni ulang (kod odatda <b>0000</b> yoki <b>1234</b>). 2) So&apos;ng «Qidirish» ni bosib printerni tanlang.
+          </p>
           {devices.length > 0 && (
             <div className="space-y-1.5 max-h-44 overflow-y-auto">
               {devices.map((d) => {
@@ -197,7 +201,7 @@ export default function PrinterSettingsPanel({ onChanged }: { onChanged?: (cfg: 
       )}
 
       {/* Wi-Fi / LAN printer (IP:9100) */}
-      {cfg.mode === "NETWORK" && (
+      {cfg.mode === "NETWORK" && native && (
         <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
           <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
             <Wifi className="w-4 h-4 text-brand-600" /> Wi-Fi / LAN termoprinter (ESC/POS)
@@ -223,7 +227,7 @@ export default function PrinterSettingsPanel({ onChanged }: { onChanged?: (cfg: 
         </div>
       )}
 
-      {cfg.mode === "RAWBT" && (
+      {cfg.mode === "RAWBT" && native && (
         <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-2xl px-3 py-2.5">
           RawBT rejimida telefonda <b>RawBT</b> ilovasi o&apos;rnatilgan bo&apos;lishi kerak. Tavsiya: to&apos;g&apos;ridan-to&apos;g&apos;ri <b>Bluetooth</b> rejimidan foydalaning (qo&apos;shimcha ilovasiz ishlaydi!).
         </div>
@@ -232,8 +236,8 @@ export default function PrinterSettingsPanel({ onChanged }: { onChanged?: (cfg: 
       {/* Avto-chop etish */}
       <label className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 cursor-pointer">
         <div>
-          <div className="text-xs font-bold text-emerald-950">Savdo tugaganda avtomatik chek chiqarish</div>
-          <div className="text-[11px] text-emerald-700">To&apos;lov tasdiqlanishi bilan printerga o&apos;zi yuboradi</div>
+          <div className="text-xs font-bold text-emerald-950">Savdo tugashi bilan darhol chek chiqarish</div>
+          <div className="text-[11px] text-emerald-700">Qo&apos;shimcha so&apos;ramasdan to&apos;g&apos;ridan-to&apos;g&apos;ri printerga yuboradi</div>
         </div>
         <input
           type="checkbox"

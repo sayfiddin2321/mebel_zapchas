@@ -286,56 +286,125 @@ public class PosPrinterPlugin extends Plugin {
     }
 
     /**
-     * Matnni 1-bit oq-qora rasmga chizib, ESC/POS GS v 0 formatiga aylantiradi.
+     * Matnni 1-bit TO'Q QORA (bold) rasmga chizib, ESC/POS GS v 0 formatiga aylantiradi.
      * 58 mm = 384 nuqta, 80 mm = 576 nuqta.
+     * Do'kon nomi va JAMI qatori katta qalin shriftda, ajratuvchi chiziqlar qalin qora chiziq sifatida chiqadi.
      */
     private byte[] buildEscPosRasterReceipt(String text, int paperWidthMm) throws IOException {
         int widthPx = (paperWidthMm >= 72) ? 576 : 384;
-        int padX = 8;
+        int padX = 6;
         int contentWidth = widthPx - padX * 2;
-        float fontSize = (paperWidthMm >= 72) ? 23f : 21f;
+        float baseSize = (paperWidthMm >= 72) ? 25f : 23f;
 
-        TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        paint.setColor(Color.BLACK);
-        paint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL));
-        paint.setTextSize(fontSize);
+        TextPaint bodyPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        bodyPaint.setColor(Color.BLACK);
+        bodyPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        bodyPaint.setFakeBoldText(true);
+        bodyPaint.setTextSize(baseSize);
 
-        // Matn eniga mos keladigan eng aniq shrift o'lchamini tanlash (32 yoki 44 belgi sig'ishi uchun)
+        // 32 (58mm) yoki 44 (80mm) belgi aniq va yirik sig'ishi uchun shriftni moslash
         int maxCols = (paperWidthMm >= 72) ? 44 : 32;
         StringBuilder sample = new StringBuilder(maxCols);
         for (int i = 0; i < maxCols; i++) sample.append('M');
-        float sampleWidth = paint.measureText(sample.toString());
+        float sampleWidth = bodyPaint.measureText(sample.toString());
         if (sampleWidth > contentWidth) {
-            paint.setTextSize(fontSize * (contentWidth / sampleWidth));
+            bodyPaint.setTextSize(baseSize * (contentWidth / sampleWidth));
         }
 
-        StaticLayout layout;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            layout = StaticLayout.Builder
-                .obtain(text, 0, text.length(), paint, contentWidth)
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setLineSpacing(4f, 1.08f)
-                .setIncludePad(false)
-                .build();
-        } else {
-            layout = new StaticLayout(text, paint, contentWidth, Layout.Alignment.ALIGN_NORMAL, 1.08f, 4f, false);
+        TextPaint titlePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        titlePaint.setColor(Color.BLACK);
+        titlePaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        titlePaint.setFakeBoldText(true);
+        titlePaint.setTextSize(bodyPaint.getTextSize() * 1.48f);
+
+        TextPaint grandPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        grandPaint.setColor(Color.BLACK);
+        grandPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        grandPaint.setFakeBoldText(true);
+        grandPaint.setTextSize(bodyPaint.getTextSize() * 1.18f);
+
+        Paint linePaint = new Paint();
+        linePaint.setColor(Color.BLACK);
+        linePaint.setStyle(Paint.Style.FILL);
+
+        String[] rawLines = text.split("\n", -1);
+        int[] lineHeights = new int[rawLines.length];
+        StaticLayout[] layouts = new StaticLayout[rawLines.length];
+        int totalHeight = 20;
+
+        for (int i = 0; i < rawLines.length; i++) {
+            String raw = rawLines[i];
+            String trimmed = raw.trim();
+            if (trimmed.length() >= 8 && (trimmed.matches("^=+$") || trimmed.matches("^-+$"))) {
+                lineHeights[i] = 14;
+                totalHeight += lineHeights[i];
+                continue;
+            }
+            if (trimmed.isEmpty()) {
+                lineHeights[i] = 12;
+                totalHeight += lineHeights[i];
+                continue;
+            }
+            TextPaint p;
+            Layout.Alignment align = Layout.Alignment.ALIGN_NORMAL;
+            String drawStr = raw;
+            if (i == 0) {
+                p = titlePaint;
+                align = Layout.Alignment.ALIGN_CENTER;
+                drawStr = trimmed;
+            } else if (trimmed.startsWith("JAMI")) {
+                p = grandPaint;
+                // Agar kengaygan shriftda sig'masa oddiy bold paint ga tushiramiz
+                if (p.measureText(drawStr) > contentWidth) p = bodyPaint;
+            } else {
+                p = bodyPaint;
+            }
+            StaticLayout sl;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                sl = StaticLayout.Builder
+                    .obtain(drawStr, 0, drawStr.length(), p, contentWidth)
+                    .setAlignment(align)
+                    .setLineSpacing(4f, 1.08f)
+                    .setIncludePad(false)
+                    .build();
+            } else {
+                sl = new StaticLayout(drawStr, p, contentWidth, align, 1.08f, 4f, false);
+            }
+            layouts[i] = sl;
+            lineHeights[i] = sl.getHeight() + (i == 0 ? 8 : 4);
+            totalHeight += lineHeights[i];
         }
 
-        int heightPx = Math.max(40, layout.getHeight() + 24);
+        int heightPx = Math.max(48, totalHeight + 24);
         Bitmap bmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bmp);
         canvas.drawColor(Color.WHITE);
-        canvas.save();
-        canvas.translate(padX, 10);
-        layout.draw(canvas);
-        canvas.restore();
+
+        int curY = 10;
+        for (int i = 0; i < rawLines.length; i++) {
+            String trimmed = rawLines[i].trim();
+            if (layouts[i] == null) {
+                if (trimmed.length() >= 8 && trimmed.matches("^=+$")) {
+                    canvas.drawRect(padX, curY + 5, widthPx - padX, curY + 9, linePaint);
+                } else if (trimmed.length() >= 8 && trimmed.matches("^-+$")) {
+                    canvas.drawRect(padX, curY + 6, widthPx - padX, curY + 8, linePaint);
+                }
+                curY += lineHeights[i];
+                continue;
+            }
+            canvas.save();
+            canvas.translate(padX, curY);
+            layouts[i].draw(canvas);
+            canvas.restore();
+            curY += lineHeights[i];
+        }
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         // ESC @ — printer reset
         out.write(new byte[]{0x1B, 0x40});
 
         int bytesPerRow = (widthPx + 7) / 8;
-        int sliceHeight = 200; // Arzon printerlar buferi to'lib ketmasligi uchun bo'lib yuboramiz
+        int sliceHeight = 200;
         int[] pixels = new int[widthPx * heightPx];
         bmp.getPixels(pixels, 0, widthPx, 0, 0, widthPx, heightPx);
         bmp.recycle();
@@ -360,7 +429,8 @@ public class PosPrinterPlugin extends Plugin {
                             int g = (color >> 8) & 0xFF;
                             int bl = color & 0xFF;
                             int lum = (r * 30 + g * 59 + bl * 11) / 100;
-                            if (lum < 175) {
+                            // 215 chegarasi harflarni qalin va to'q qora qilib chiqaradi
+                            if (lum < 215) {
                                 b |= (byte) (0x80 >> bit);
                             }
                         }
@@ -370,7 +440,7 @@ public class PosPrinterPlugin extends Plugin {
             }
         }
 
-        // Qog'ozni 4 qator surish va avtomatik kesish (agar printerda kesgich bo'lsa)
+        // Qog'ozni 4 qator surish va avtomatik kesish
         out.write(new byte[]{0x0A, 0x0A, 0x0A, 0x0A, 0x1D, 0x56, 0x42, 0x00});
         return out.toByteArray();
     }

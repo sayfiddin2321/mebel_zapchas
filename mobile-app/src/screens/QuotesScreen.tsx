@@ -3,8 +3,8 @@ import { Calendar, CheckCircle2, MessageCircle, Printer, Send, Share2, ShoppingB
 import { db, type LocalQuote } from "../lib/db";
 import { api } from "../lib/api";
 import { shareText } from "../lib/files";
-import { getPrinterConfig, printerSummary, printReceiptText } from "../lib/printer";
-import { openTelegramShare, openWhatsAppShare, quoteReceiptText, quoteText } from "../lib/receipt";
+import { getPrinterConfig, printerSummary, printQuoteReceipt } from "../lib/printer";
+import { openTelegramShare, openWhatsAppShare, quoteText } from "../lib/receipt";
 import { addDays, formatUZS, parseNum } from "../lib/util";
 import { Btn, cardCls, Chip, confirmAsk, Empty, Field, inputCls, NumInput, ScreenHeader, Sheet, toast, useBusy } from "../components/ui";
 import type { PageProps } from "./CashScreens";
@@ -162,7 +162,7 @@ export function QuoteShareSheet({ quote, onClose }: { quote: LocalQuote; onClose
   const { busy, run } = useBusy();
   const handlePrint = () =>
     run(async () => {
-      await printReceiptText(quoteReceiptText(quote, cfg.paperWidth), `Smeta #${quote.id ?? quote.client_uuid.slice(0, 6)}`);
+      await printQuoteReceipt(quote);
       toast("Smeta printerga yuborildi!");
     });
   return (

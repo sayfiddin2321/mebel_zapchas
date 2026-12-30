@@ -115,49 +115,80 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
         </div>
       )}
 
-      {shown.length === 0 && <Empty>Bu yerda nasiya yo&apos;q</Empty>}
-      <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3 items-start">
-        {shown.map((d) => {
-          const due = dueInfo(d);
-          const paid = Math.max(0, d.total_amount - d.remaining_amount);
-          return (
-            <button key={d.client_uuid} type="button" onClick={() => setOpenUuid(d.client_uuid)} className="gsap-item text-left bg-white rounded-3xl shadow-sm p-4 space-y-3.5 active:scale-[0.99] transition">
-              <div className="flex items-start gap-3">
-                <Avatar name={d.customer_name} className="w-12 h-12" />
-                <div className="min-w-0 flex-1">
-                  <div className="text-base font-bold leading-tight">{d.customer_name}</div>
-                  <div className="text-xs text-slate-500 mt-0.5">{d.customer_phone}</div>
-                  {d.customer_address && (
-                    <div className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
-                      <MapPin className="w-3.5 h-3.5 shrink-0" /> <span>{d.customer_address}</span>
-                    </div>
-                  )}
-                </div>
-                <span className={`px-2.5 py-1 rounded-full text-xs font-semibold shrink-0 ${due.tone}`}>{due.text}</span>
-              </div>
-              <div className="flex items-end justify-between gap-3">
-                <div>
-                  <div className="text-xs text-slate-500">Qolgan qarz</div>
-                  <div className="text-xl font-bold tracking-tight">{formatUZS(d.remaining_amount)}</div>
-                </div>
-                <div className="text-right text-xs text-slate-500">
-                  Qaytarish sanasi
-                  <div className="text-sm font-semibold text-slate-800">{niceDate(d.due_date)}</div>
-                </div>
-              </div>
-              <div>
-                <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                  <div className="h-full rounded-full bg-brand-500" style={{ width: `${d.total_amount ? Math.min(100, (paid / d.total_amount) * 100) : 0}%` }} />
-                </div>
-                <div className="flex justify-between text-xs text-slate-500 mt-1.5">
-                  <span>To&apos;langan {formatUZS(paid)}</span>
-                  <span>Jami {formatUZS(d.total_amount)}</span>
-                </div>
-              </div>
-            </button>
-          );
-        })}
-      </div>
+      {shown.length === 0 ? (
+        <Empty>Bu yerda nasiya yo&apos;q</Empty>
+      ) : (
+        <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden">
+          <div className="overflow-x-auto thin-scroll">
+            <table className="w-full text-left border-collapse min-w-[680px]">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  <th className="py-3 pl-4 pr-2 w-10">#</th>
+                  <th className="py-3 px-3">Mijoz</th>
+                  <th className="py-3 px-3">Manzil</th>
+                  <th className="py-3 px-3 text-right">Jami qarz</th>
+                  <th className="py-3 px-3 text-right">To&apos;langan</th>
+                  <th className="py-3 px-3 text-right">Qolgan qarz</th>
+                  <th className="py-3 px-3">Qaytarish sanasi</th>
+                  <th className="py-3 pl-3 pr-4 text-right">Holat</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {shown.map((d, idx) => {
+                  const due = dueInfo(d);
+                  const paid = Math.max(0, d.total_amount - d.remaining_amount);
+                  const pct = d.total_amount ? Math.min(100, Math.round((paid / d.total_amount) * 100)) : 0;
+                  return (
+                    <tr
+                      key={d.client_uuid}
+                      onClick={() => setOpenUuid(d.client_uuid)}
+                      className="hover:bg-brand-50/40 active:bg-brand-50/70 cursor-pointer transition"
+                    >
+                      <td className="py-3 pl-4 pr-2 text-xs font-semibold text-slate-400 tabular-nums">{idx + 1}</td>
+                      <td className="py-3 px-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Avatar name={d.customer_name} className="w-9 h-9 shrink-0 text-xs" />
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-900 leading-tight truncate">{d.customer_name}</div>
+                            <div className="text-xs text-slate-500 tabular-nums">{d.customer_phone}</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-xs text-slate-600 max-w-[190px]">
+                        {d.customer_address ? (
+                          <span className="inline-flex items-center gap-1 line-clamp-2">
+                            <MapPin className="w-3.5 h-3.5 shrink-0 text-slate-400" /> {d.customer_address}
+                          </span>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-right text-xs font-semibold text-slate-600 tabular-nums whitespace-nowrap">
+                        {formatUZS(d.total_amount)}
+                      </td>
+                      <td className="py-3 px-3 text-right whitespace-nowrap">
+                        <div className="text-xs font-semibold text-emerald-700 tabular-nums">{formatUZS(paid)}</div>
+                        <div className="h-1.5 w-20 ml-auto mt-1 rounded-full bg-slate-100 overflow-hidden">
+                          <div className="h-full rounded-full bg-brand-500" style={{ width: `${pct}%` }} />
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-right font-extrabold text-slate-900 tabular-nums whitespace-nowrap">
+                        {formatUZS(d.remaining_amount)}
+                      </td>
+                      <td className="py-3 px-3 text-xs font-semibold text-slate-700 whitespace-nowrap">
+                        {niceDate(d.due_date)}
+                      </td>
+                      <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
+                        <span className={`inline-block px-2.5 py-1 rounded-full text-xs font-bold ${due.tone}`}>{due.text}</span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
       {more}
       {selected && <DebtSheet debt={selected} onClose={() => setOpenUuid(null)} onDataChanged={onDataChanged} />}
     </div>
