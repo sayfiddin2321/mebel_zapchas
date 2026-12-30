@@ -9,7 +9,12 @@ export const DEFAULT_API_BASE = getDefaultApiBase();
 export const APP_VERSION_CODE = Number(import.meta.env.VITE_APP_VERSION_CODE || 1);
 export const APP_VERSION_NAME = import.meta.env.VITE_APP_VERSION_NAME || "1.0.0";
 
-const KEYS = { access: "mebelpos_mobile_access", refresh: "mebelpos_mobile_refresh", base: "mebelpos_api_base" };
+const KEYS = {
+  access: "mebelpos_mobile_access",
+  refresh: "mebelpos_mobile_refresh",
+  base: "mebelpos_api_base",
+  builtin: "mebelpos_api_builtin",
+};
 
 /** Refresh token ham yaroqsiz: qayta kirish kerak, lekin offline ma'lumot saqlanadi. */
 export const SESSION_EXPIRED_EVENT = "mebelpos:session-expired";
@@ -33,7 +38,27 @@ export function normalizeApiBase(raw: string): string {
   return u;
 }
 
-export const getApiBase = () => localStorage.getItem(KEYS.base) || getDefaultApiBase();
+// Eski sinov APK dan qolib ketgan eskirgan manzilni (masalan api.mebelpos.uz) yangi build manziliga avtomatik yangilash
+function syncBuiltInApiBase() {
+  const builtIn = import.meta.env.VITE_API_URL ? normalizeApiBase(import.meta.env.VITE_API_URL) : "";
+  if (!builtIn) return;
+  try {
+    const saved = localStorage.getItem(KEYS.base);
+    const prevBuiltIn = localStorage.getItem(KEYS.builtin);
+    if (prevBuiltIn !== builtIn || (saved && /api\.mebelpos\.uz/i.test(saved))) {
+      localStorage.setItem(KEYS.base, builtIn);
+      localStorage.setItem(KEYS.builtin, builtIn);
+    }
+  } catch {
+    // storage mavjud bo'lmasa jim o'tamiz
+  }
+}
+syncBuiltInApiBase();
+
+export const getApiBase = () => {
+  syncBuiltInApiBase();
+  return localStorage.getItem(KEYS.base) || getDefaultApiBase();
+};
 export const setApiBase = (url: string) => localStorage.setItem(KEYS.base, normalizeApiBase(url));
 
 export function saveTokens(access: string, refresh?: string) {
