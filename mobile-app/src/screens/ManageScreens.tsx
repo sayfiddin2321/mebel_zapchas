@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
-import { FileDown, FileSpreadsheet, Undo2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { FileDown, FileSpreadsheet, Mic, MicOff, Printer, RotateCcw, Send, Sparkles, Trash2, Undo2 } from "lucide-react";
 import { useItemLines } from "../components/ItemLines";
 import PrinterSettingsPanel from "../components/PrinterSettingsPanel";
+import TelegramWatchdogCard from "../components/TelegramWatchdogCard";
 import { db, enqueueUpsert, makeUuid, type LocalCustomer, type LocalProduct, type LocalSupplier } from "../lib/db";
 import { api, apiRaw, type Page } from "../lib/api";
-import { can, type AuthUser, type Permission } from "../lib/sync";
+import { can, getShopMeta, type AuthUser, type Permission } from "../lib/sync";
 import { saveBlob } from "../lib/files";
+import { printZReport } from "../lib/printer";
 import { addDays, formatUZS, localDate, localDateTime, localTime, matchesSearch, normalizePhone, parseNum } from "../lib/util";
 import { ask, Avatar, Btn, cardCls, Chip, confirmAsk, Empty, Field, inputCls, NumInput, ScreenHeader, SearchBox, Sheet, toast, toastError, useBusy, useLimited } from "../components/ui";
 import { Stat, type PageProps } from "./CashScreens";
@@ -512,8 +514,12 @@ function PayrollSheet({ row, month, onClose, onDone }: { row: PayrollRow; month:
 /* ---------------- Hisobotlar ---------------- */
 interface Report {
   sales_count: number; gross_sales: number; discounts: number; returns_total: number; net_sales: number; cogs_total: number; gross_profit: number;
+  sales_cash?: number; sales_card?: number; cash_in_total?: number; cash_out_total?: number;
   expenses_total: number; salaries_total: number; stock_losses: number; net_profit: number; nasiya_issued: number; nasiya_collected: number;
-  stock_in_total: number; supplier_debt: number; stock_value: { cost: number; sell: number };
+  stock_in_count?: number; stock_in_total: number; stock_in_paid?: number; stock_in_debt?: number; supplier_payments_total?: number;
+  customer_debt?: number; supplier_debt: number; net_debt_balance?: number;
+  cashbox_balance?: { cash: number; card: number; total: number };
+  stock_value: { cost: number; sell: number; expected_profit?: number; products_count?: number; total_qty?: number };
   cash_flow: Array<{ direction: "IN" | "OUT"; source: string; label: string; cash: number; card: number; total: number }>;
   daily: Array<{ date: string; total: number; count: number }>;
   sellers: Array<{ name: string; total: number; count: number; discount: number }>;
@@ -523,14 +529,117 @@ interface Report {
 
 export function ReportsScreen({ onBack, refreshTick }: PageProps) {
   const today = localDate();
-  const [range, setRange] = useState<[string, string]>([`${today.slice(0, 8)}01`, today]);
+  const [range, setRange] = useState<[string, string]>([today, today]);
   const [data, setData] = useState<Report | null>(null);
   const [balance, setBalance] = useState<{ cash_balance: number; card_balance: number; total_balance?: number } | null>(null);
+  const [aiQuestion, setAiQuestion] = useState("");
+  const [aiAnswer, setAiAnswer] = useState<{ question: string; answer: string; engine: string } | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiRec, setAiRec] = useState(false);
+  const aiMediaRecRef = useRef<MediaRecorder | null>(null);
+  const aiChunksRef = useRef<Blob[]>([]);
   const { busy, run } = useBusy();
+  const meta = getShopMeta();
+  const aiEnabled = meta?.ai_enabled !== false;
+
   useEffect(() => {
     api<Report>(`/reports/period/?start_date=${range[0]}&end_date=${range[1]}`).then(setData).catch(toastError);
     api<{ cash_balance: number; card_balance: number; total_balance?: number }>("/sales/cashbox/balance/").then(setBalance).catch(() => setBalance(null));
   }, [range, refreshTick]);
+
+  const askAiReport = async (q?: string, audioBlob?: Blob) => {
+    const cleanQ = (q ?? aiQuestion).trim();
+    if (!cleanQ && !audioBlob) return;
+    setAiBusy(true);
+    try {
+      let res: { question: string; answer: string; engine: string };
+      if (audioBlob) {
+        const fd = new FormData();
+        fd.append("audio", audioBlob, "question.webm");
+        fd.append("start_date", range[0]);
+        fd.append("end_date", range[1]);
+        res = await api("/ai/ask-report/", "POST", fd);
+        if (res.question) setAiQuestion(res.question);
+      } else {
+        setAiQuestion(cleanQ);
+        res = await api("/ai/ask-report/", "POST", { question: cleanQ, start_date: range[0], end_date: range[1] });
+      }
+      setAiAnswer(res);
+    } catch (err) {
+      toastError(err);
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const toggleAiMic = async () => {
+    if (aiRec) {
+      setAiRec(false);
+      try {
+        aiMediaRecRef.current?.stop();
+      } catch {}
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      toast("Mikrofon qo'llab-quvvatlanmadi — savolni yozing", true);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      });
+      const rec = new MediaRecorder(stream);
+      aiChunksRef.current = [];
+      rec.ondataavailable = (ev) => ev.data?.size && aiChunksRef.current.push(ev.data);
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(aiChunksRef.current, { type: rec.mimeType || "audio/webm" });
+        if (blob.size > 400) askAiReport(undefined, blob);
+      };
+      aiMediaRecRef.current = rec;
+      rec.start();
+      setAiRec(true);
+    } catch {
+      toast("Mikrofonga ruxsat berilmadi", true);
+    }
+  };
+
+  const printCurrentZReport = () =>
+    run(async () => {
+      if (!data) throw new Error("Hisobot hali yuklanmadi");
+      const cashBal = balance?.cash_balance ?? data.cashbox_balance?.cash ?? 0;
+      const cardBal = balance?.card_balance ?? data.cashbox_balance?.card ?? 0;
+      const mode = await printZReport({
+        shopName: meta?.name || "SavdoPOS",
+        startDate: range[0],
+        endDate: range[1],
+        salesCount: data.sales_count,
+        netSales: data.net_sales,
+        salesCash: data.sales_cash ?? 0,
+        salesCard: data.sales_card ?? 0,
+        nasiyaIssued: data.nasiya_issued,
+        nasiyaCollected: data.nasiya_collected,
+        returnsTotal: data.returns_total,
+        expensesTotal: data.expenses_total,
+        salariesTotal: data.salaries_total,
+        stockInTotal: data.stock_in_total,
+        stockInPaid: data.stock_in_paid ?? 0,
+        stockInDebt: data.stock_in_debt ?? 0,
+        supplierPaymentsTotal: data.supplier_payments_total ?? 0,
+        cashInTotal: data.cash_in_total ?? 0,
+        cashOutTotal: data.cash_out_total ?? 0,
+        netProfit: data.net_profit,
+        cashboxCash: cashBal,
+        cashboxCard: cardBal,
+        cashboxTotal: balance?.total_balance ?? data.cashbox_balance?.total ?? cashBal + cardBal,
+        stockCost: data.stock_value.cost,
+        stockSell: data.stock_value.sell,
+        stockProductsCount: data.stock_value.products_count ?? 0,
+        customerDebt: data.customer_debt ?? 0,
+        supplierDebt: data.supplier_debt,
+      });
+      toast(mode === "silent" ? "Z-Hisobot printerga yuborildi!" : "Chop etish oynasi ochildi");
+    });
 
   const downloadExport = (type: string, label: string, fmt: "xlsx" | "csv" = "xlsx") =>
     run(async () => {
@@ -545,7 +654,13 @@ export function ReportsScreen({ onBack, refreshTick }: PageProps) {
       toast(`${label} yuklandi`);
     });
 
-  const presets: Array<[string, [string, string]]> = [["Bugun", [today, today]], ["7 kun", [addDays(-6), today]], ["Shu oy", [`${today.slice(0, 8)}01`, today]], ["30 kun", [addDays(-29), today]]];
+  const presets: Array<[string, [string, string]]> = [
+    ["Bugun", [today, today]],
+    ["Kecha", [addDays(-1), addDays(-1)]],
+    ["Hafta (7 kun)", [addDays(-6), today]],
+    ["Shu oy", [`${today.slice(0, 8)}01`, today]],
+    ["30 kun", [addDays(-29), today]],
+  ];
   const max = Math.max(1, ...(data?.daily.map((d) => d.total) ?? []));
   const line = (label: string, value: number, strong = false) => (
     <div className={`flex justify-between text-sm ${strong ? "font-bold pt-2 border-t border-slate-100" : "text-slate-600"}`}><span>{label}</span><span className={strong && value < 0 ? "text-rose-600" : ""}>{formatUZS(value)}</span></div>
@@ -578,15 +693,83 @@ export function ReportsScreen({ onBack, refreshTick }: PageProps) {
   return (
     <div className="p-4 pt-1 pb-32 space-y-3">
       <ScreenHeader title="Hisobotlar" onBack={onBack}>
-        <Btn small tone="green" disabled={busy} onClick={() => downloadExport("full", "To'liq hisobot")}>
-          <FileSpreadsheet className="w-4 h-4" /> To&apos;liq Excel
-        </Btn>
+        <div className="flex gap-1.5">
+          <Btn small tone="blue" disabled={busy || !data} onClick={printCurrentZReport}>
+            <Printer className="w-4 h-4" /> Z-Hisobot
+          </Btn>
+          <Btn small tone="green" disabled={busy} onClick={() => downloadExport("full", "To'liq hisobot")}>
+            <FileSpreadsheet className="w-4 h-4" /> Excel
+          </Btn>
+        </div>
       </ScreenHeader>
       <div className="flex flex-wrap gap-2">
         {presets.map(([label, r]) => <Chip key={label} active={range[0] === r[0] && range[1] === r[1]} onClick={() => setRange(r)}>{label}</Chip>)}
         <input aria-label="Boshlanish sanasi" type="date" value={range[0]} max={range[1]} onChange={(e) => e.target.value && setRange([e.target.value, range[1]])} className={`${inputCls} !w-auto`} />
         <input aria-label="Tugash sanasi" type="date" value={range[1]} min={range[0]} onChange={(e) => e.target.value && setRange([range[0], e.target.value])} className={`${inputCls} !w-auto`} />
       </div>
+
+      {/* AI Hisobot Savol-Javob (matn yoki ovoz bilan) */}
+      {aiEnabled && (
+        <div className={`${cardCls} space-y-2.5 border-brand-200/80 bg-gradient-to-br from-brand-50/50 to-white`}>
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 text-brand-600" /> AI Hisobot Tahlilchi (100% aniq raqamlar)
+            </div>
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white border border-brand-200 text-brand-700">
+              {range[0] === range[1] ? range[0] : `${range[0]} — ${range[1]}`}
+            </span>
+          </div>
+          <form
+            className="flex gap-1.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              askAiReport();
+            }}
+          >
+            <input
+              value={aiQuestion}
+              onChange={(e) => setAiQuestion(e.target.value)}
+              placeholder="Savol bering: Bugun qancha foyda, kassa, qarz va ombor bor?"
+              className={inputCls}
+            />
+            <button
+              type="button"
+              onClick={toggleAiMic}
+              disabled={aiBusy}
+              title="Ovoz bilan savol berish"
+              className={`px-3 rounded-xl shrink-0 transition ${aiRec ? "bg-rose-600 text-white animate-pulse" : "bg-slate-900 text-white"}`}
+            >
+              {aiRec ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            </button>
+            <Btn small disabled={aiBusy || !aiQuestion.trim()} onClick={() => askAiReport()}>
+              <Send className="w-3.5 h-3.5" /> {aiBusy ? "..." : "So'rash"}
+            </Btn>
+          </form>
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              "Bugungi foydam va kassa?",
+              "Kirim tovarlar va qolgan qarz?",
+              "Omborda qancha summalik tovar bor?",
+              "Mijozlar va bizning qarzlar?",
+            ].map((q) => (
+              <button
+                key={q}
+                type="button"
+                disabled={aiBusy}
+                onClick={() => askAiReport(q)}
+                className="px-2.5 py-1 rounded-xl bg-white hover:bg-brand-50 border border-slate-200 text-[11px] font-semibold text-slate-700 transition"
+              >
+                {q}
+              </button>
+            ))}
+          </div>
+          {aiAnswer && (
+            <div className="p-3 rounded-2xl bg-white border border-brand-200 text-xs text-slate-800 whitespace-pre-line leading-relaxed">
+              {aiAnswer.answer}
+            </div>
+          )}
+        </div>
+      )}
 
       {balance && (
         <div className="grid grid-cols-3 gap-2.5">
@@ -598,10 +781,15 @@ export function ReportsScreen({ onBack, refreshTick }: PageProps) {
 
       <div className={`${cardCls} space-y-2.5`}>
         <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="text-sm font-bold text-slate-900">Excel eksport ({range[0]} — {range[1]})</div>
-          <Btn small tone="blue" disabled={busy} onClick={() => downloadExport("full", "To'liq hisobot")}>
-            <FileSpreadsheet className="w-4 h-4" /> Barchasi bitta Excelda (.xlsx)
-          </Btn>
+          <div className="text-sm font-bold text-slate-900">Chop etish va Excel ({range[0]} — {range[1]})</div>
+          <div className="flex flex-wrap gap-1.5">
+            <Btn small tone="blue" disabled={busy || !data} onClick={printCurrentZReport}>
+              <Printer className="w-4 h-4" /> Printerda Z-Hisobot
+            </Btn>
+            <Btn small tone="green" disabled={busy} onClick={() => downloadExport("full", "To'liq hisobot")}>
+              <FileSpreadsheet className="w-4 h-4" /> Barchasi Excelda (.xlsx)
+            </Btn>
+          </div>
         </div>
         <div className="flex flex-wrap gap-2">
           {exports.map(([type, label]) => (
@@ -623,16 +811,40 @@ export function ReportsScreen({ onBack, refreshTick }: PageProps) {
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <Stat label={`Sof savdo (${data.sales_count} ta chek)`} value={formatUZS(data.net_sales)} />
             <Stat label="Sof foyda" value={formatUZS(data.net_profit)} tone={data.net_profit < 0 ? "text-rose-600" : "text-emerald-700"} />
+            <Stat label="Naqd / Karta savdo" value={`${formatUZS(data.sales_cash ?? 0)}`} tone="text-emerald-700" />
+            <Stat label="Karta savdo" value={formatUZS(data.sales_card ?? 0)} tone="text-sky-700" />
+            <Stat label="Ishlatilgan pul (chiqim)" value={formatUZS(data.cash_out_total ?? 0)} tone="text-rose-600" />
+            <Stat label="Kassaga tushgan pul" value={formatUZS(data.cash_in_total ?? 0)} tone="text-emerald-700" />
             <Stat label="Nasiyaga berildi" value={formatUZS(data.nasiya_issued)} />
             <Stat label="Nasiyadan yig'ildi" value={formatUZS(data.nasiya_collected)} />
-            <Stat label="Ombor qiymati (tannarx)" value={formatUZS(data.stock_value.cost)} />
-            <Stat label="Kirim qilindi" value={formatUZS(data.stock_in_total)} />
-            <Stat label="Ta'minotchilarga qarz" value={formatUZS(data.supplier_debt)} />
-            <Stat label="Qaytarilgan tovar" value={formatUZS(data.returns_total)} />
           </div>
+
+          {/* Kelgan mahsulotlar (Kirim) + Ombor qiymati + Qarzlar */}
+          <div className="grid gap-3 lg:grid-cols-3">
+            <div className={`${cardCls} space-y-1.5`}>
+              <div className="text-sm font-bold mb-1">Kelgan tovarlar ({data.stock_in_count ?? 0} ta kirim)</div>
+              {line("Jami kelgan tovar summasi", data.stock_in_total, true)}
+              {line("Kirimda to'langan pul", data.stock_in_paid ?? 0)}
+              {line("Kirimdan qarz qolgan", data.stock_in_debt ?? 0)}
+              {line("Ta'minotchi qarziga to'lov", data.supplier_payments_total ?? 0)}
+            </div>
+            <div className={`${cardCls} space-y-1.5`}>
+              <div className="text-sm font-bold mb-1">Ombordagi barcha tovarlar ({data.stock_value.products_count ?? 0} xil)</div>
+              {line("Kelish narxida (tovarda yotgan pul)", data.stock_value.cost, true)}
+              {line("Sotish narxida (jami qiymat)", data.stock_value.sell)}
+              {line("Kutilayotgan foyda", data.stock_value.expected_profit ?? Math.max(0, data.stock_value.sell - data.stock_value.cost))}
+            </div>
+            <div className={`${cardCls} space-y-1.5`}>
+              <div className="text-sm font-bold mb-1">Qarzlar balansi (Hozirgi)</div>
+              {line("Mijozlar qarzi (Do'kon bergan)", data.customer_debt ?? 0)}
+              {line("Ta'minotchi qarzi (Do'kon olgan)", data.supplier_debt)}
+              {line("Sof farq (Bergan − Olgan)", data.net_debt_balance ?? (data.customer_debt ?? 0) - data.supplier_debt, true)}
+            </div>
+          </div>
+
           <div className={`${cardCls} grid gap-6 lg:grid-cols-2`}>
-            {flow("IN", "Pul kirimi", "text-emerald-700")}
-            {flow("OUT", "Pul chiqimi", "text-rose-600")}
+            {flow("IN", "Pul kirimi (Tushgan pullar)", "text-emerald-700")}
+            {flow("OUT", "Pul chiqimi (Ishlatilgan pullar)", "text-rose-600")}
           </div>
           <div className="grid gap-3 lg:grid-cols-2 items-start">
             <div className={`${cardCls} space-y-1.5`}>
@@ -673,7 +885,7 @@ export function ReportsScreen({ onBack, refreshTick }: PageProps) {
 }
 
 /* ---------------- Sozlamalar va jurnal ---------------- */
-interface ShopSettings { name: string; phone: string; address: string; usd_rate: string; receipt_footer: string; sms_enabled: boolean; allow_negative_stock: boolean; work_start_time: string; work_end_time: string; sms_balance: number; plan_name: string | null; subscription_expires_at: string | null }
+interface ShopSettings { name: string; shop_type: "BAZA" | "MARKET" | "DOKON"; ai_enabled: boolean; phone: string; address: string; usd_rate: string; receipt_footer: string; sms_enabled: boolean; allow_negative_stock: boolean; work_start_time: string; work_end_time: string; sms_balance: number; plan_name: string | null; subscription_expires_at: string | null }
 interface AuditRow { id: number; user_name: string; action: string; summary: string; created_at: string }
 
 export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
@@ -681,12 +893,14 @@ export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
   const [audit, setAudit] = useState<AuditRow[]>([]);
   const [categories, setCategories] = useState<Array<{ id: number; name: string }>>([]);
   const [units, setUnits] = useState<Array<{ id: number; name: string; short_name: string }>>([]);
+  const [deletedUnits, setDeletedUnits] = useState<Array<{ id: number; name: string; short_name: string }>>([]);
   const [newCat, setNewCat] = useState("");
   const [newUnit, setNewUnit] = useState({ name: "", short_name: "" });
   const { busy, run } = useBusy();
   const loadMeta = useCallback(() => {
     api<Page<{ id: number; name: string }>>("/inventory/categories/").then((r) => setCategories(r.results || [])).catch(() => undefined);
     api<Page<{ id: number; name: string; short_name: string }>>("/inventory/units/").then((r) => setUnits(r.results || [])).catch(() => undefined);
+    api<Array<{ id: number; name: string; short_name: string }>>("/inventory/units/deleted/").then((r) => setDeletedUnits(Array.isArray(r) ? r : [])).catch(() => undefined);
   }, []);
   useEffect(() => {
     api<ShopSettings>("/shops/my-shop/").then(setForm).catch(toastError);
@@ -707,9 +921,9 @@ export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
     <Field label={label}><input value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} className={inputCls} /></Field>
   );
   const save = () => run(async () => {
-    const { name, phone, address, usd_rate, receipt_footer, sms_enabled, allow_negative_stock, work_start_time, work_end_time } = form;
+    const { name, shop_type, phone, address, usd_rate, receipt_footer, sms_enabled, allow_negative_stock, work_start_time, work_end_time } = form;
     const res = await api<ShopSettings & { updated_usd_products?: number }>("/shops/my-shop/", "PATCH", {
-      name, phone, address, usd_rate: parseNum(usd_rate), receipt_footer, sms_enabled, allow_negative_stock, work_start_time, work_end_time,
+      name, shop_type, phone, address, usd_rate: parseNum(usd_rate), receipt_footer, sms_enabled, allow_negative_stock, work_start_time, work_end_time,
     });
     toast(
       res.updated_usd_products
@@ -736,27 +950,112 @@ export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
       toast("Kategoriya yangilandi");
     });
   };
-  const addUnit = () => run(async () => {
-    if (!newUnit.name.trim() || !newUnit.short_name.trim()) throw new Error("Birlik nomi va qisqartmasini kiriting");
-    await api("/inventory/units/", "POST", { name: newUnit.name.trim(), short_name: newUnit.short_name.trim().toLowerCase() });
-    setNewUnit({ name: "", short_name: "" });
+  const addUnit = (preset?: { name: string; short_name: string }) => run(async () => {
+    const nm = (preset?.name ?? newUnit.name).trim();
+    const sh = (preset?.short_name ?? newUnit.short_name).trim().toLowerCase();
+    if (!nm || !sh) throw new Error("Birlik nomi va qisqartmasini kiriting");
+    await api("/inventory/units/", "POST", { name: nm, short_name: sh });
+    if (!preset) setNewUnit({ name: "", short_name: "" });
     loadMeta();
     onDataChanged();
-    toast("O'lchov birligi qo'shildi");
+    toast(`"${nm}" birligi qo'shildi`);
   });
+  const deleteUnit = async (u: { id: number; name: string; short_name: string }) => {
+    if (
+      !(await confirmAsk(
+        `"${u.name}" birligini o'chirasizmi?`,
+        "Xavotir olmang: oldin kiritilgan mahsulotlar, savdolar va cheklar SAQLANIB QOLADI. Keyin istasangiz 1 bosishda qayta tiklashingiz mumkin."
+      ))
+    ) {
+      return;
+    }
+    run(async () => {
+      await api(`/inventory/units/${u.id}/`, "DELETE");
+      loadMeta();
+      onDataChanged();
+      toast(`"${u.name}" yashirildi (eski ma'lumotlar saqlandi)`);
+    });
+  };
+  const restoreUnit = (u: { id: number; name: string; short_name: string }) =>
+    run(async () => {
+      await api(`/inventory/units/${u.id}/restore/`, "POST");
+      loadMeta();
+      onDataChanged();
+      toast(`"${u.name}" qayta tiklandi!`);
+    });
+  const unitPresets: Array<{ name: string; short_name: string }> =
+    form.shop_type === "MARKET"
+      ? [
+          { name: "Dona", short_name: "dona" },
+          { name: "Kilogramm", short_name: "kg" },
+          { name: "Gramm", short_name: "gr" },
+          { name: "Litr", short_name: "litr" },
+          { name: "Pachka", short_name: "pachka" },
+          { name: "Blok", short_name: "blok" },
+          { name: "Quti", short_name: "quti" },
+          { name: "Qop", short_name: "qop" },
+        ]
+      : form.shop_type === "DOKON"
+        ? [
+            { name: "Dona", short_name: "dona" },
+            { name: "Juft", short_name: "juft" },
+            { name: "Komplekt", short_name: "komplekt" },
+            { name: "Pachka", short_name: "pachka" },
+            { name: "Quti", short_name: "quti" },
+            { name: "Metr", short_name: "m" },
+          ]
+        : [
+            { name: "Dona", short_name: "dona" },
+            { name: "Kilogramm", short_name: "kg" },
+            { name: "Metr", short_name: "m" },
+            { name: "Pachka", short_name: "pachka" },
+            { name: "Quti", short_name: "quti" },
+            { name: "Komplekt", short_name: "komplekt" },
+            { name: "Juft", short_name: "juft" },
+            { name: "List", short_name: "list" },
+            { name: "Rulon", short_name: "rulon" },
+            { name: "Qop", short_name: "qop" },
+            { name: "Litr", short_name: "litr" },
+          ];
+  const existingShorts = new Set(units.map((u) => u.short_name.toLowerCase()));
+  const suggestedUnits = unitPresets.filter((p) => !existingShorts.has(p.short_name.toLowerCase()));
   return (
     <div className="p-4 pt-1 pb-32 space-y-3 lg:max-w-3xl">
       <ScreenHeader title="Do'kon sozlamalari" onBack={onBack} />
       <div className={`${cardCls} text-sm`}>Tarif: <b>{form.plan_name ?? "Tarifsiz"}</b> · obuna {form.subscription_expires_at ?? "cheklanmagan"} · SMS qoldig&apos;i {form.sms_balance}</div>
       <div className={`${cardCls} space-y-3`}>
-        <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
-          <Field label="Bugungi Dollar kursi (1 $ = so'm)">
-            <NumInput value={String(form.usd_rate ?? "")} onChange={(e) => setForm({ ...form, usd_rate: e.target.value })} />
-          </Field>
-          <p className="text-[11px] text-emerald-800">
-            Kursni o&apos;zgartirib saqlasangiz, do&apos;kondagi barcha <b>$ (USD)</b> mahsulotlarning so&apos;mdagi narxi avtomatik qayta hisoblanadi.
-          </p>
+        <div>
+          <span className="block text-xs font-semibold text-slate-600 mb-1.5">Do&apos;kon turi (Rejim)</span>
+          <div className="grid grid-cols-3 gap-1.5">
+            {([
+              ["MARKET", "Oziq-ovqat", "Minimarket, srok, tez kassa"],
+              ["BAZA", "Qurilish / Baza", "Santexnika, mebel, $ kurs"],
+              ["DOKON", "Universal", "Kiyim, texnika, IMEI"],
+            ] as const).map(([id, title, sub]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setForm({ ...form, shop_type: id })}
+                className={`p-2.5 rounded-2xl border text-left transition ${
+                  form.shop_type === id ? "border-brand-600 bg-brand-50 text-brand-900 ring-1 ring-brand-500" : "border-slate-200 bg-slate-50 text-slate-700"
+                }`}
+              >
+                <div className="text-xs font-bold">{title}</div>
+                <div className="text-[10px] opacity-75 leading-tight mt-0.5">{sub}</div>
+              </button>
+            ))}
+          </div>
         </div>
+        {form.shop_type !== "MARKET" && (
+          <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
+            <Field label="Bugungi Dollar kursi (1 $ = so'm)">
+              <NumInput value={String(form.usd_rate ?? "")} onChange={(e) => setForm({ ...form, usd_rate: e.target.value })} />
+            </Field>
+            <p className="text-[11px] text-emerald-800">
+              Kursni o&apos;zgartirib saqlasangiz, do&apos;kondagi barcha <b>$ (USD)</b> mahsulotlarning so&apos;mdagi narxi avtomatik qayta hisoblanadi.
+            </p>
+          </div>
+        )}
         {text("name", "Do'kon nomi")}{text("phone", "Telefon (chek va SMSda ko'rinadi)")}{text("address", "Manzil")}{text("receipt_footer", "Chek ostidagi matn")}
         <div className="grid grid-cols-2 gap-2.5">
           <Field label="Ish boshlanishi"><input type="time" value={form.work_start_time.slice(0, 5)} onChange={(e) => setForm({ ...form, work_start_time: e.target.value })} className={inputCls} /></Field>
@@ -769,6 +1068,10 @@ export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
 
       <div className={cardCls}>
         <PrinterSettingsPanel />
+      </div>
+
+      <div className={cardCls}>
+        <TelegramWatchdogCard />
       </div>
 
       <div className={`${cardCls} space-y-2.5`}>
@@ -786,20 +1089,85 @@ export function SettingsScreen({ onBack, onDataChanged }: PageProps) {
         </div>
       </div>
 
-      <div className={`${cardCls} space-y-2.5`}>
-        <div className="text-sm font-bold">O&apos;lchov birliklari ({units.length})</div>
-        <div className="grid grid-cols-[1fr_110px_auto] gap-2">
-          <input value={newUnit.name} onChange={(e) => setNewUnit({ ...newUnit, name: e.target.value })} placeholder="Nomi (Rulon)" className={inputCls} />
-          <input value={newUnit.short_name} onChange={(e) => setNewUnit({ ...newUnit, short_name: e.target.value })} placeholder="rulon" className={inputCls} />
-          <Btn small disabled={busy || !newUnit.name.trim() || !newUnit.short_name.trim()} onClick={addUnit}>Qo&apos;shish</Btn>
+      <div className={`${cardCls} space-y-3`}>
+        <div>
+          <div className="text-sm font-bold">O&apos;lchov birliklari ({units.length})</div>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Har bir do&apos;kon o&apos;ziga keraklisini qo&apos;shib-o&apos;chirishi mumkin. Birlik o&apos;chirilsa ham <b>eski mahsulotlar va cheklar saqlanib qoladi</b>, istasangiz qayta tiklaysiz.
+          </p>
         </div>
+
+        {/* Faol birliklar (xavfsiz o'chirish tugmasi bilan) */}
         <div className="flex flex-wrap gap-1.5">
           {units.map((u) => (
-            <span key={u.id} className="px-2.5 py-1 rounded-xl bg-slate-100 text-xs font-medium text-slate-700">
-              {u.name} ({u.short_name})
+            <span
+              key={u.id}
+              className="inline-flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 rounded-xl bg-slate-100 text-xs font-semibold text-slate-800"
+            >
+              <span>
+                {u.name} <span className="text-slate-500 font-normal">({u.short_name})</span>
+              </span>
+              {units.length > 1 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => deleteUnit(u)}
+                  title="Xavfsiz o'chirish (eski ma'lumotlar saqlanadi)"
+                  className="p-1 rounded-lg text-slate-400 hover:bg-rose-100 hover:text-rose-600 transition"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
             </span>
           ))}
         </div>
+
+        {/* Tavsiya etilgan birliklar (1 bosishda qo'shish) */}
+        {suggestedUnits.length > 0 && (
+          <div className="space-y-1.5 pt-1">
+            <div className="text-[11px] font-bold text-slate-500">Tavsiya etilgan birliklar (1 bosishda qo&apos;shish):</div>
+            <div className="flex flex-wrap gap-1.5">
+              {suggestedUnits.map((p) => (
+                <button
+                  key={p.short_name}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => addUnit(p)}
+                  className="px-2.5 py-1 rounded-xl border border-dashed border-brand-400 bg-brand-50/50 hover:bg-brand-100/70 text-xs font-semibold text-brand-800 transition"
+                >
+                  + {p.name} ({p.short_name})
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* O'z birligini qo'lda qo'shish */}
+        <div className="grid grid-cols-[1fr_110px_auto] gap-2 pt-1">
+          <input value={newUnit.name} onChange={(e) => setNewUnit({ ...newUnit, name: e.target.value })} placeholder="Yangi birlik (Masalan: Rulon)" className={inputCls} />
+          <input value={newUnit.short_name} onChange={(e) => setNewUnit({ ...newUnit, short_name: e.target.value })} placeholder="rulon" className={inputCls} />
+          <Btn small disabled={busy || !newUnit.name.trim() || !newUnit.short_name.trim()} onClick={() => addUnit()}>Qo&apos;shish</Btn>
+        </div>
+
+        {/* Bilmasdan o'chirilgan birliklarni 1 bosishda tiklash */}
+        {deletedUnits.length > 0 && (
+          <div className="pt-2 border-t border-slate-100 space-y-1.5">
+            <div className="text-[11px] font-bold text-amber-700">O&apos;chirilgan birliklar (bilmasdan o&apos;chirgan bo&apos;lsangiz tiklang):</div>
+            <div className="flex flex-wrap gap-1.5">
+              {deletedUnits.map((u) => (
+                <button
+                  key={u.id}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => restoreUnit(u)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-xs font-semibold text-amber-900 transition"
+                >
+                  <RotateCcw className="w-3 h-3" /> {u.name} ({u.short_name}) — Tiklash
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className={`${cardCls} space-y-2`}>

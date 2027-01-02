@@ -1,16 +1,21 @@
+from datetime import timedelta
 import io
+from decimal import Decimal, InvalidOperation
 from django.core.management import call_command
 from django.db import connection, transaction
 from django.db.models import Count, Sum
 from django.http import FileResponse, HttpResponse, HttpResponseRedirect
 from django.utils import timezone
+from django.utils.dateparse import parse_date
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.accounts.models import User
 from apps.audit.models import log_audit
 from apps.common.permissions import IsActiveShopMember, IsShopOwnerOrSuperAdmin, IsSuperAdmin
+from apps.common.utils import normalize_phone
 from apps.nasiya.models import ScheduledSMS
 from apps.sales.models import Sale
 from apps.shops.models import AppRelease, Plan, Shop, SubscriptionPayment
@@ -80,6 +85,128 @@ class ShopViewSet(viewsets.ModelViewSet):
         )
         return Response(ShopSerializer(shop).data)
 
+    @action(detail=True, methods=["post"], url_path="reset-owner-password")
+    @transaction.atomic
+    def reset_owner_password(self, request, pk=None):
+        """Do'kon egasining parolini (va ixtiyoriy ravishda telefon/ismini) Super Admin tomonidan o'zgartirish."""
+        shop = self.get_object()
+        owner = shop.users.filter(role="SHOP_OWNER").first() or shop.users.order_by("id").first()
+        if not owner:
+            return Response({"detail": "Bu do'konda egasi topilmadi."}, status=404)
+
+        new_password = str(request.data.get("new_password") or "").strip()
+        new_phone = str(request.data.get("owner_phone") or "").strip()
+        new_name = str(request.data.get("owner_full_name") or "").strip()
+
+        if not new_password and not new_phone and not new_name:
+            return Response({"detail": "Yangi parol, telefon yoki ism kiriting."}, status=400)
+        if new_password and len(new_password) < 6:
+            return Response({"detail": "Parol kamida 6 ta belgidan iborat bo'lishi kerak."}, status=400)
+
+        changed = []
+        if new_phone:
+            norm_phone = normalize_phone(new_phone)
+            if not norm_phone:
+                return Response({"detail": "Telefon raqami noto'g'ri."}, status=400)
+            if User.objects.filter(phone=norm_phone).exclude(pk=owner.pk).exists():
+                return Response({"detail": "Bu telefon raqami boshqa foydalanuvchida bor."}, status=400)
+            if norm_phone != owner.phone:
+                owner.phone = norm_phone
+                changed.append("telefon")
+        if new_name and new_name != owner.full_name:
+            owner.full_name = new_name[:150]
+            changed.append("ism")
+        if new_password:
+            owner.set_password(new_password)
+            changed.append("parol")
+
+        owner.save()
+        log_audit(
+            shop=shop,
+            user=request.user,
+            action="UPDATE",
+            entity_type="User",
+            entity_id=owner.id,
+            summary=f"Super Admin do'kon egasi ma'lumotlarini yangiladi ({', '.join(changed) or 'tekshirildi'}): {owner.full_name}",
+        )
+        return Response(
+            {
+                "shop": ShopSerializer(shop).data,
+                "owner": {"id": owner.id, "full_name": owner.full_name, "phone": owner.phone},
+                "changed": changed,
+            }
+        )
+
+    @action(detail=True, methods=["post"], url_path="extend")
+    @transaction.atomic
+    def extend_subscription(self, request, pk=None):
+        """Do'kon obunasini uzaytirish (+30/+90/+365 kun yoki aniq sana), tarif almashtirish va SMS qo'shish."""
+        shop = self.get_object()
+        today = timezone.localdate()
+
+        raw_until = str(request.data.get("valid_until") or "").strip()
+        raw_days = request.data.get("days")
+        if raw_until:
+            target_date = parse_date(raw_until)
+            if not target_date:
+                return Response({"detail": "Sana noto'g'ri (YYYY-MM-DD)."}, status=400)
+        else:
+            try:
+                days = int(raw_days if raw_days is not None else 30)
+            except (TypeError, ValueError):
+                return Response({"detail": "Kunlar soni noto'g'ri."}, status=400)
+            if days < 1 or days > 1825:
+                return Response({"detail": "Kunlar soni 1 dan 1825 gacha bo'lishi kerak."}, status=400)
+            base_date = shop.subscription_expires_at if (shop.subscription_expires_at and shop.subscription_expires_at >= today) else today
+            target_date = base_date + timedelta(days=days)
+
+        plan_id = request.data.get("plan_id")
+        if plan_id not in (None, ""):
+            plan = Plan.objects.filter(pk=plan_id).first()
+            if not plan:
+                return Response({"detail": "Tanlangan tarif topilmadi."}, status=404)
+            shop.plan = plan
+
+        try:
+            add_sms = int(request.data.get("add_sms") or 0)
+        except (TypeError, ValueError):
+            add_sms = 0
+        if add_sms > 0:
+            shop.sms_balance = max(0, shop.sms_balance) + add_sms
+
+        shop.subscription_expires_at = target_date
+        shop.is_active = True
+        shop.save(update_fields=["plan", "sms_balance", "subscription_expires_at", "is_active", "updated_at"])
+
+        record_payment = bool(request.data.get("record_payment"))
+        raw_amount = request.data.get("amount")
+        note = str(request.data.get("note") or "Obuna uzaytirildi").strip()[:255]
+        if record_payment and raw_amount not in (None, ""):
+            try:
+                amt = Decimal(str(raw_amount).replace(" ", "").replace(",", "."))
+            except (InvalidOperation, ValueError):
+                amt = Decimal("0")
+            if amt > 0:
+                billing_period = "YEARLY" if (raw_days and int(raw_days) >= 300) else "MONTHLY"
+                SubscriptionPayment.objects.create(
+                    shop=shop,
+                    plan=shop.plan,
+                    amount=amt,
+                    billing_period=billing_period,
+                    valid_until=target_date,
+                    note=note,
+                )
+
+        log_audit(
+            shop=shop,
+            user=request.user,
+            action="UPDATE",
+            entity_type="Shop",
+            entity_id=shop.id,
+            summary=f"Obuna {target_date} gacha uzaytirildi (SMS +{add_sms}): {shop.name}",
+        )
+        return Response(ShopSerializer(shop).data)
+
     @action(detail=True, methods=["get"], url_path="stats")
     def stats(self, request, pk=None):
         shop = self.get_object()
@@ -121,6 +248,7 @@ class CurrentShopSettingsView(APIView):
             return Response({"detail": "Faqat do'kon egasi sozlamalarni o'zgartira oladi."}, status=403)
         allowed_fields = {
             "name",
+            "shop_type",
             "phone",
             "address",
             "usd_rate",

@@ -6,6 +6,7 @@ from django.db.models import F
 from apps.audit.models import log_audit
 from apps.common.exceptions import BusinessError
 from apps.common.utils import MONEY, QTY, parse_client_datetime, to_decimal
+from apps.inventory.barcodes import join_extra, normalize_barcode
 from apps.inventory.models import (
     InventoryCount, PriceHistory, Product, StockIn, StockInItem, StockMovement, Supplier, SupplierPayment, SupplierReturn, SupplierReturnItem,
 )
@@ -97,11 +98,16 @@ def create_product(*, shop, user, initial_stock=0, **fields) -> Product:
     """Boshlang'ich qoldiq ham ombor jurnali (StockMovement) orqali yoziladi."""
     initial = to_decimal(initial_stock, "Boshlang'ich qoldiq", minimum=0, quant=QTY)
     apply_usd_pricing(shop, fields)
+    fields["barcode"] = normalize_barcode(fields.get("barcode"))
+    fields["extra_barcodes"] = join_extra(fields.get("extra_barcodes"))
     product = Product.objects.create(shop=shop, stock_qty=0, **fields)
     if initial > 0:
         StockMovement.record(
             shop=shop, product=product, movement_type="INITIAL", delta_qty_base=initial, note="Boshlang'ich qoldiq", created_by=user
         )
+    from apps.inventory.catalog import contribute_to_global_catalog
+
+    contribute_to_global_catalog(product)
     return product
 
 
@@ -293,4 +299,7 @@ def write_off(*, product, user, quantity, unit=None, note="") -> StockMovement:
         shop=product.shop, user=user, action="UPDATE", entity_type="Product", entity_id=product.id,
         summary=f"Ombordan chiqim: {product.name} (-{qty:g} {unit.short_name}) {note}",
     )
+    from apps.telegram_bot.alerts import notify_write_off_alert
+
+    transaction.on_commit(lambda m=movement: notify_write_off_alert(m))
     return movement

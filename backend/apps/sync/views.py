@@ -213,6 +213,8 @@ class SyncPullView(APIView):
                 "shop": {
                     "id": shop.id,
                     "name": shop.name,
+                    "shop_type": shop.shop_type,
+                    "ai_enabled": bool(shop.ai_enabled and (shop.plan.ai_enabled if shop.plan else True)),
                     "phone": shop.phone,
                     "address": shop.address,
                     "currency": shop.currency,

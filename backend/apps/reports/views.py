@@ -17,7 +17,7 @@ from apps.common.permissions import IsActiveShopMember, make_employee_permission
 from apps.hr.models import PayrollTransaction
 from apps.inventory.models import Product, StockIn, Supplier
 from apps.nasiya.models import Debt, ScheduledSMS
-from apps.reports.services import cash_flow, daily_sales, dead_stock, period_totals, sales_by_seller, stock_value, top_products
+from apps.reports.services import cash_flow, cashbox_summary, daily_sales, dead_stock, period_totals, sales_by_seller, stock_value, top_products
 from apps.sales.models import CashboxTransaction, Expense, Sale
 
 CanViewReports = make_employee_permission("can_view_reports", restrict_read=True)
@@ -85,17 +85,24 @@ class PeriodReportView(APIView):
         totals = period_totals(shop, start, end)
         data = {k: float(v) if isinstance(v, Decimal) else v for k, v in totals.items()}
         supplier_debt = Supplier.objects.filter(shop=shop, is_deleted=False, balance__gt=0).aggregate(s=Sum("balance"))["s"] or 0
+        customer_debt = (
+            Debt.objects.filter(shop=shop, is_deleted=False, status__in=["OPEN", "PARTIAL", "OVERDUE"]).aggregate(s=Sum("remaining_amount"))["s"]
+            or 0
+        )
         data.update(
             {
                 "start_date": str(start),
                 "end_date": str(end),
                 "cash_flow": cash_flow(shop, start, end),
+                "cashbox_balance": cashbox_summary(shop),
                 "daily": daily_sales(shop, start, end),
                 "sellers": sales_by_seller(shop, start, end),
                 "top_products": top_products(shop, start, end),
                 "dead_stock": dead_stock(shop),
                 "stock_value": stock_value(shop),
+                "customer_debt": float(customer_debt),
                 "supplier_debt": float(supplier_debt),
+                "net_debt_balance": round(float(customer_debt) - float(supplier_debt), 2),
                 "sms_sent_count": ScheduledSMS.objects.filter(
                     shop=shop, status="SENT", sent_at__date__gte=start, sent_at__date__lte=end
                 ).count(),

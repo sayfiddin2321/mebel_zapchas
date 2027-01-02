@@ -1,4 +1,5 @@
 import { clearOfflineDb, DATA_TABLES, db, type LocalSale, type SyncQueueOp } from "./db";
+import { syncCatalog } from "./catalog";
 import { api, ApiError, clearTokens, getApiBase, hasSession, saveTokens, setApiBase } from "./api";
 
 export interface AuthUser {
@@ -22,8 +23,12 @@ export type Permission = Extract<keyof AuthUser, `can_${string}`>;
 
 export const can = (user: AuthUser, perm: Permission) => user.role !== "EMPLOYEE" || Boolean(user[perm]);
 
+export type ShopType = "BAZA" | "MARKET" | "DOKON";
+
 export interface ShopMeta {
   name: string;
+  shop_type?: ShopType;
+  ai_enabled?: boolean;
   phone: string;
   address: string;
   usd_rate?: number;
@@ -123,6 +128,7 @@ async function runSync(fullPull: boolean, forceAttempt = false): Promise<SyncRes
   }
   const pulled = await pullChanges(fullPull);
   localStorage.setItem("mebelpos_last_sync", new Date().toISOString());
+  void syncCatalog(getShopMeta()?.shop_type || "");
   return { changed: pushed || pulled };
 }
 
@@ -286,6 +292,11 @@ async function applyPull(pull: Row, reset: boolean): Promise<boolean> {
       stock_qty: num(p.stock_qty) + (stock[p.client_uuid] || 0),
       min_stock: num(p.min_stock),
       warehouse_location: p.warehouse_location || "",
+      extra_barcodes: String(p.extra_barcodes || ""),
+      expiry_date: (p.expiry_date as string | null) ?? null,
+      is_quick_item: Boolean(p.is_quick_item),
+      attributes_note: String(p.attributes_note || ""),
+      image_url: String(p.image_url || ""),
       conversions: (p.conversions || []).map((c: Row) => ({
         id: c.id,
         from_unit: c.from_unit,

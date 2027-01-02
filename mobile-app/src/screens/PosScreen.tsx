@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Banknote, ChevronDown, CreditCard, Eye, EyeOff, HandCoins, MapPin, Maximize2, Minimize2, Minus, Pencil, Plus, Printer, ScanLine, Wallet, ShoppingCart, Trash2, UserRound, X } from "lucide-react";
-import { db, enqueueOp, makeUuid, type LocalCategory, type LocalCustomer, type LocalProduct, type LocalQuote, type LocalSale, type PaymentType } from "../lib/db";
+import { Banknote, ChevronDown, CreditCard, Eye, EyeOff, HandCoins, MapPin, Maximize2, Minimize2, Minus, Pencil, Plus, Printer, Scale, ScanLine, Sparkles, Wallet, ShoppingCart, Trash2, UserRound, X, Zap } from "lucide-react";
+import { db, enqueueOp, makeUuid, type LocalCategory, type LocalCustomer, type LocalProduct, type LocalQuote, type LocalSale, type LocalUnit, type PaymentType } from "../lib/db";
+import { api } from "../lib/api";
 import { can, getShopMeta, type AuthUser } from "../lib/sync";
 import { addDays, formatUZS, localDate, matchesSearch, normalizePhone, parseNum, round2, round3 } from "../lib/util";
 import { pulseElement } from "../lib/motion";
 import { getPrinterConfig, printSaleReceipt } from "../lib/printer";
 import { ask, Avatar, Btn, Chip, confirmAsk, Empty, Field, inputCls, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
+import AISaleSheet, { type AICommand, type AIParseSaleResult } from "../components/AISaleSheet";
 import ReceiptSheet from "../components/ReceiptSheet";
 import Scanner from "../components/Scanner";
+import { findByCode, findByScaleCode, looksMisread, misreadWarning, normalizeBarcode } from "../lib/barcode";
+import { lookupCatalog, sourceLabel } from "../lib/catalog";
+import { useHardwareScanner } from "../lib/useHardwareScanner";
 import { QuoteShareSheet } from "./QuotesScreen";
 
 interface CartLine {
@@ -95,6 +100,10 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
   const [categories, setCategories] = useState<LocalCategory[]>([]);
   const [category, setCategory] = useState<number | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [quickAddCode, setQuickAddCode] = useState<string | null>(null);
+  const [showAI, setShowAI] = useState(false);
+  const [weightProduct, setWeightProduct] = useState<LocalProduct | null>(null);
+  const [aiCheckoutHint, setAiCheckoutHint] = useState<{ mode?: PayMode; dueDate?: string | null; given?: number } | null>(null);
   const [receipt, setReceipt] = useState<LocalSale | null>(null);
   const [lastSale, setLastSale] = useState<LocalSale | null>(null);
   const [showQuoteSheet, setShowQuoteSheet] = useState(false);
@@ -193,6 +202,7 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
 
   const canDiscount = can(user, "can_give_discount");
   const canCost = can(user, "can_view_cost_price");
+  const canManageProducts = can(user, "can_manage_products");
   // Ekran mijozga ko'rinib turganda foydani yashirish mumkin
   const [hideProfit, setHideProfit] = useState(() => localStorage.getItem(HIDE_PROFIT_KEY) === "1");
   const showProfit = canCost && !hideProfit;
@@ -241,7 +251,7 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
   const filtered = useMemo(() => {
     return products.filter((p) => {
       if (category !== null && p.category_id !== category) return false;
-      return matchesSearch(`${p.name} ${p.barcode} ${p.warehouse_location}`, query);
+      return matchesSearch(`${p.name} ${p.barcode} ${p.extra_barcodes || ""} ${p.warehouse_location}`, query);
     });
   }, [products, query, category]);
   const { shown, more } = useLimited(filtered, `${query}${category}`);
@@ -286,22 +296,124 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
       ? "Omborda yetarli emas"
       : "";
 
-  function addToCart(product: LocalProduct, el?: HTMLElement | null) {
+  function addToCart(product: LocalProduct, el?: HTMLElement | null, qtyAdd = 1, unitName?: string) {
     pulseElement(el ?? null);
+    const chosenUnit = unitName || product.base_unit_name;
     setCart((prev) => {
-      const idx = prev.findIndex((c) => c.uuid === product.client_uuid && c.unit === product.base_unit_name);
-      if (idx < 0) return [...prev, { uuid: product.client_uuid, unit: product.base_unit_name, qty: "1", price: null }];
-      return prev.map((c, i) => (i === idx ? { ...c, qty: String(round3(parseNum(c.qty) + 1)) } : c));
+      const idx = prev.findIndex((c) => c.uuid === product.client_uuid && c.unit === chosenUnit);
+      if (idx < 0) return [...prev, { uuid: product.client_uuid, unit: chosenUnit, qty: String(round3(qtyAdd)), price: null }];
+      return prev.map((c, i) => (i === idx ? { ...c, qty: String(round3(parseNum(c.qty) + qtyAdd)) } : c));
     });
   }
 
   function addByCode(code: string): boolean {
-    const product = products.find((p) => p.barcode && p.barcode === code.trim());
-    if (!product) return false;
-    addToCart(product);
-    toast(`${product.name} savatga qo'shildi`);
-    return true;
+    const product = findByCode(products, code);
+    if (product) {
+      addToCart(product);
+      toast(`${product.name} savatga qo'shildi`);
+      return true;
+    }
+    const scale = findByScaleCode(products, code);
+    if (scale) {
+      addToCart(scale.product, null, scale.weight);
+      toast(`${scale.product.name} · ${scale.weight} ${scale.product.base_unit_name} savatga qo'shildi`);
+      return true;
+    }
+    return false;
   }
+
+  function applyAIResult(res: AIParseSaleResult, goCheckout: boolean) {
+    const byUuid = new Map(products.map((p) => [p.client_uuid, p]));
+    setCart((prev) => {
+      const next = [...prev];
+      for (const it of res.items) {
+        const prod = byUuid.get(it.product_uuid);
+        if (!prod) continue;
+        const idx = next.findIndex((c) => c.uuid === prod.client_uuid && c.unit === it.unit);
+        if (idx < 0) {
+          next.push({ uuid: prod.client_uuid, unit: it.unit, qty: String(round3(it.quantity)), price: null });
+        } else {
+          next[idx] = { ...next[idx], qty: String(round3(parseNum(next[idx].qty) + it.quantity)) };
+        }
+      }
+      return next;
+    });
+    if (res.customer) {
+      const found = customers.find((c) => c.client_uuid === res.customer!.client_uuid) ?? null;
+      if (found) setCustomer(found);
+    }
+    setShowAI(false);
+    toast(`${res.items.length} xil tovar savatga qo'shildi`);
+    if (goCheckout) {
+      setAiCheckoutHint({ mode: res.payment_mode || undefined, dueDate: res.due_date });
+      setCheckout(true);
+    }
+  }
+
+  /** Ovozli yordamchi buyrug'i. Savdoni hech qachon o'zi yakunlamaydi: to'lov oynasini ochadi, kassir tasdiqlaydi. */
+  async function runAICommand(command: AICommand): Promise<string> {
+    const removed = (line: PricedLine) => {
+      setCart((prev) => prev.filter((c) => !(c.uuid === line.uuid && c.unit === line.unit)));
+      return `${line.product.name} savatdan olib tashlandi. Jami: ${formatUZS(round2(total - line.subtotal))}`;
+    };
+    const openCheckout = (hint: { mode?: PayMode; given?: number }) => {
+      if (cartProblem || meta?.subscription_expired) return cartProblem || "Obuna muddati tugagan";
+      setShowAI(false);
+      setAiCheckoutHint(hint);
+      setCheckout(true);
+      return "To'lov oynasi ochildi";
+    };
+    if (command.action === "ANSWER") return command.answer || "";
+    if (!lines.length) return "Savat bo'sh";
+    switch (command.action) {
+      case "TOTAL":
+        return `Savatda ${lines.length} xil tovar. Jami: ${formatUZS(total)}`;
+      case "REMOVE_LAST":
+        return removed(lines[lines.length - 1]);
+      case "REMOVE_ITEM": {
+        const found = lines.filter((l) => command.product_uuids?.includes(l.uuid));
+        if (!found.length) return `Savatda "${command.query}" yo'q`;
+        if (found.length > 1) return `Qaysi biri? ${found.map((l) => l.product.name).join(", ")}. To'liq nomini ayting`;
+        return removed(found[0]);
+      }
+      case "CLEAR":
+        if (!(await confirmAsk("Savat tozalansinmi?", `${lines.length} xil tovar olib tashlanadi.`))) return "Savat o'zgarmadi";
+        setCart([]);
+        return "Savat tozalandi";
+      case "PAY": {
+        const amount = command.amount || 0;
+        if (amount < total) return `${formatUZS(amount)} yetmaydi. Jami ${formatUZS(total)}, yana ${formatUZS(round2(total - amount))} kerak`;
+        const message = openCheckout(command.mode === "CARD" ? { mode: "CARD" } : { mode: "CASH", given: amount });
+        if (command.mode !== "CARD") toast(`Qaytim: ${formatUZS(round2(amount - total))}`);
+        return message;
+      }
+      default:
+        return openCheckout({});
+    }
+  }
+
+  // USB / Bluetooth skaner: qidiruv maydoni tanlanmagan bo'lsa ham ishlaydi
+  useHardwareScanner(
+    (raw) => {
+      const code = normalizeBarcode(raw);
+      if (addByCode(code)) return;
+      if (canManageProducts) setQuickAddCode(code);
+      else toast(`${code}: omborda yo'q — do'kon egasiga ayting`, true);
+    },
+    !checkout && !scanning && !quickAddCode && !showAI && !weightProduct && !receipt && !showQuoteSheet && !savedQuote
+  );
+
+  const quickProducts = useMemo(() => products.filter((p) => p.is_quick_item).slice(0, 14), [products]);
+  const shopType = meta?.shop_type || "BAZA";
+  const aiEnabled = meta?.ai_enabled !== false;
+  const isWeighable = (p: LocalProduct) => /^(kg|кг)$/i.test(p.base_unit_name.trim());
+  const onProductClick = (p: LocalProduct, el?: HTMLElement | null) => {
+    if (shopType === "MARKET" && isWeighable(p)) {
+      setWeightProduct(p);
+      return;
+    }
+    addToCart(p, el);
+  };
 
   const patchLine = (index: number, patch: Partial<CartLine>) => setCart((prev) => prev.map((c, i) => (i === index ? { ...c, ...patch } : c)));
   const removeLine = (index: number) => setCart((prev) => prev.filter((_, i) => i !== index));
@@ -611,18 +723,61 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
           onSubmit={(e) => {
             // USB/Bluetooth skaner kodni yozib, Enter yuboradi
             e.preventDefault();
-            if (addByCode(query)) setQuery("");
-            else if (filtered.length === 1) {
-              addToCart(filtered[0]);
+            const trimmed = query.trim();
+            if (addByCode(trimmed)) {
               setQuery("");
+            } else if (filtered.length === 1) {
+              onProductClick(filtered[0]);
+              setQuery("");
+            } else if (trimmed && filtered.length === 0 && /^[0-9]{6,}$/.test(trimmed)) {
+              if (canManageProducts) {
+                setQuickAddCode(trimmed);
+                setQuery("");
+              } else {
+                toast(`${trimmed}: omborda yo'q — do'kon egasiga ayting`, true);
+              }
             }
           }}
         >
-          <SearchBox value={query} onChange={setQuery} placeholder="Nomi, shtrix-kod yoki joyi (A-01)..." />
+          <SearchBox value={query} onChange={setQuery} placeholder={shopType === "MARKET" ? "Nomi yoki shtrix-kod / tarozi kodi..." : "Nomi, shtrix-kod yoki joyi (A-01)..."} />
+          {aiEnabled && (
+            <button
+              type="button"
+              aria-label="AI Tezkor Savdo"
+              title="AI Ovozli / Matnli Savdo"
+              onClick={() => setShowAI(true)}
+              className="px-3.5 rounded-2xl bg-brand-600 hover:bg-brand-700 text-white shrink-0 inline-flex items-center gap-1.5 text-xs font-bold transition shadow-sm"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span className="hidden sm:inline">AI</span>
+            </button>
+          )}
           <button type="button" aria-label="Kamera bilan skanerlash" onClick={() => setScanning(true)} className="px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white shrink-0 transition">
             <ScanLine className="w-5 h-5" />
           </button>
         </form>
+
+        {/* Tez tugmalar (oziq-ovqat: Non, Sut, Paket va b. — 1 bosishda savatda) */}
+        {quickProducts.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 shrink-0 pr-1">
+              <Zap className="w-3.5 h-3.5 fill-amber-400 text-amber-600" /> Tez:
+            </span>
+            {quickProducts.map((p) => (
+              <button
+                key={p.client_uuid}
+                type="button"
+                onClick={(e) => onProductClick(p, e.currentTarget)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-amber-50 hover:bg-amber-100 border border-amber-200/80 text-amber-950 text-xs font-bold whitespace-nowrap shrink-0 active:scale-95 transition"
+              >
+                <span>{p.name}</span>
+                <span className="text-[11px] font-semibold text-amber-700 tabular-nums">
+                  {Math.round(p.sell_price).toLocaleString("ru-RU")}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
 
         {categories.length > 0 && (
           <div className="flex gap-2 overflow-x-auto no-scrollbar pb-0.5">
@@ -636,17 +791,46 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
             ))}
           </div>
         )}
-        {filtered.length === 0 && <Empty>Mahsulot topilmadi</Empty>}
+        {filtered.length === 0 && (
+          <div className="space-y-2.5">
+            <Empty>Mahsulot topilmadi</Empty>
+            {canManageProducts && query.trim().length >= 3 && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickAddCode(query.trim());
+                    setQuery("");
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-sm transition"
+                >
+                  <Plus className="w-4 h-4" /> &laquo;{query.trim()}&raquo; ni 3 soniyada qo&apos;shish va sotish
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         <div className="grid gap-2.5 sm:grid-cols-2">
           {shown.map((p) => (
-            <button
-              type="button"
+            <div
               key={p.client_uuid}
-              onClick={(e) => addToCart(p, e.currentTarget)}
-              className={`min-w-0 w-full text-left bg-white hover:bg-brand-50/30 rounded-2xl p-3 shadow-sm flex items-center gap-3 transition ring-2 ${needed[p.client_uuid] ? "ring-brand-500 bg-brand-50/20" : "ring-transparent"}`}
+              onClick={(e) => onProductClick(p, e.currentTarget)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onProductClick(p)}
+              className={`min-w-0 w-full text-left bg-white hover:bg-brand-50/30 rounded-2xl p-3 shadow-sm flex items-center gap-3 transition cursor-pointer ring-2 ${needed[p.client_uuid] ? "ring-brand-500 bg-brand-50/20" : "ring-transparent"}`}
             >
               <span className="relative shrink-0">
-                <Avatar name={p.name} className="w-11 h-11" />
+                {p.image_url ? (
+                  <img
+                    src={p.image_url}
+                    alt={p.name}
+                    loading="lazy"
+                    className="w-11 h-11 rounded-2xl object-cover border border-slate-200/80 bg-slate-50"
+                  />
+                ) : (
+                  <Avatar name={p.name} className="w-11 h-11" />
+                )}
                 {needed[p.client_uuid] > 0 && (
                   <span className="absolute -top-2 -right-2 min-w-6 h-6 px-1.5 rounded-full bg-brand-600 text-white text-xs font-bold flex items-center justify-center shadow-sm">
                     {needed[p.client_uuid]}
@@ -654,12 +838,41 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
                 )}
               </span>
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold text-slate-900 leading-snug line-clamp-2 break-words">{p.name}</div>
+                <div className="flex items-start justify-between gap-1.5">
+                  <div className="text-sm font-semibold text-slate-900 leading-snug line-clamp-2 break-words">{p.name}</div>
+                  {isWeighable(p) && (
+                    <button
+                      type="button"
+                      title="Og'irlik / Summaga sotish"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setWeightProduct(p);
+                      }}
+                      className="p-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 shrink-0"
+                    >
+                      <Scale className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 mt-1.5">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {p.warehouse_location && (
+                  <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                    {p.warehouse_location && shopType !== "MARKET" && (
                       <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-700 text-[11px] font-semibold shrink-0">
                         <MapPin className="w-3 h-3" /> {p.warehouse_location}
+                      </span>
+                    )}
+                    {p.attributes_note && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-violet-50 text-violet-700 text-[11px] font-semibold shrink-0">
+                        {p.attributes_note}
+                      </span>
+                    )}
+                    {p.expiry_date && p.expiry_date <= addDays(7) && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                          p.expiry_date < localDate() ? "bg-rose-100 text-rose-700" : "bg-amber-100 text-amber-800"
+                        }`}
+                      >
+                        {p.expiry_date < localDate() ? "Muddati o'tgan" : `Srok: ${p.expiry_date.slice(5)}`}
                       </span>
                     )}
                     <span className={`text-xs font-medium truncate ${p.stock_qty <= p.min_stock ? "text-rose-600 font-bold" : "text-slate-500"}`}>
@@ -674,7 +887,7 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
                   </span>
                 </div>
               </div>
-            </button>
+            </div>
           ))}
         </div>
         {more}
@@ -788,13 +1001,59 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
 
       {scanning && (
         <Scanner
+          continuous
           onClose={() => setScanning(false)}
+          onContinuousCode={(code) => {
+            const trimmed = code.trim();
+            const matched = findByCode(products, trimmed) ?? findByScaleCode(products, trimmed)?.product;
+            if (addByCode(trimmed)) {
+              return { ok: true, label: matched ? `${matched.name} savatga qo'shildi` : `${trimmed} qo'shildi` };
+            }
+            if (canManageProducts) {
+              setScanning(false);
+              setQuickAddCode(trimmed);
+              return { ok: false, close: true };
+            }
+            toast(`${trimmed}: omborda yo'q — do'kon egasiga ayting`, true);
+            return { ok: false, label: `${trimmed} topilmadi` };
+          }}
           onCode={(code) => {
             setScanning(false);
-            if (!addByCode(code)) {
-              setQuery(code);
-              toast(`${code}: bunday shtrix-kodli mahsulot yo'q`, true);
+            const trimmed = code.trim();
+            if (!addByCode(trimmed)) {
+              if (canManageProducts) {
+                setQuickAddCode(trimmed);
+              } else {
+                setQuery(trimmed);
+                toast(`${trimmed}: omborda yo'q — do'kon egasiga ayting`, true);
+              }
             }
+          }}
+        />
+      )}
+      {quickAddCode && (
+        <QuickAddBarcodeSheet
+          initialInput={quickAddCode}
+          categories={categories}
+          onClose={() => setQuickAddCode(null)}
+          onSaved={(created) => {
+            setQuickAddCode(null);
+            setProducts((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)));
+            onProductClick(created);
+            toast(`${created.name} bazaga qo'shildi va savatga solindi!`);
+            onDataChanged();
+          }}
+        />
+      )}
+      {showAI && <AISaleSheet onClose={() => setShowAI(false)} onApply={applyAIResult} onCommand={runAICommand} />}
+      {weightProduct && (
+        <WeightSaleSheet
+          product={weightProduct}
+          onClose={() => setWeightProduct(null)}
+          onAdd={(qty) => {
+            addToCart(weightProduct, null, qty);
+            toast(`${weightProduct.name} · ${qty} ${weightProduct.base_unit_name} savatga qo'shildi`);
+            setWeightProduct(null);
           }}
         />
       )}
@@ -807,8 +1066,14 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
           needed={needed}
           customers={customers}
           customer={customer}
+          initialMode={aiCheckoutHint?.mode}
+          initialDueDate={aiCheckoutHint?.dueDate ?? undefined}
+          initialGiven={aiCheckoutHint?.given}
           onCustomer={setCustomer}
-          onClose={() => setCheckout(false)}
+          onClose={() => {
+            setCheckout(false);
+            setAiCheckoutHint(null);
+          }}
           onDone={(sale) => {
             setCheckout(false);
             setShowCart(false);
@@ -852,6 +1117,73 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
       )}
       {savedQuote && <QuoteShareSheet quote={savedQuote} onClose={() => setSavedQuote(null)} />}
     </div>
+  );
+}
+
+function WeightSaleSheet({ product, onClose, onAdd }: { product: LocalProduct; onClose: () => void; onAdd: (qtyKg: number) => void }) {
+  const [by, setBy] = useState<"WEIGHT" | "AMOUNT">("WEIGHT");
+  const [weight, setWeight] = useState("1");
+  const [amount, setAmount] = useState("");
+  const price = Math.max(1, product.sell_price);
+  const qtyKg = by === "WEIGHT" ? round3(parseNum(weight)) : round3(parseNum(amount) / price);
+  const totalUzs = round2(qtyKg * price);
+
+  return (
+    <Sheet title={`${product.name} (${formatUZS(price)} / ${product.base_unit_name})`} onClose={onClose}>
+      <div className="grid grid-cols-2 gap-1.5">
+        <Chip active={by === "WEIGHT"} onClick={() => setBy("WEIGHT")}>
+          Og&apos;irlik ({product.base_unit_name})
+        </Chip>
+        <Chip active={by === "AMOUNT"} onClick={() => setBy("AMOUNT")}>
+          Summa bo&apos;yicha (so&apos;m)
+        </Chip>
+      </div>
+
+      {by === "WEIGHT" ? (
+        <div className="space-y-2.5">
+          <Field label={`Tarozidagi og'irlik (${product.base_unit_name})`}>
+            <NumInput value={weight} onChange={(e) => setWeight(e.target.value)} placeholder="1.35" className="!text-xl !font-bold" />
+          </Field>
+          <div className="flex flex-wrap gap-1.5">
+            {[0.25, 0.5, 1, 1.5, 2, 5].map((w) => (
+              <Chip key={w} active={parseNum(weight) === w} onClick={() => setWeight(String(w))}>
+                {w} {product.base_unit_name}
+              </Chip>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          <Field label="Mijoz qancha pulga so'radi? (so'm)">
+            <NumInput value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="20000" className="!text-xl !font-bold" />
+          </Field>
+          <div className="flex flex-wrap gap-1.5">
+            {[5000, 10000, 20000, 30000, 50000].map((s) => (
+              <Chip key={s} active={parseNum(amount) === s} onClick={() => setAmount(String(s))}>
+                {(s / 1000).toLocaleString("ru-RU")} ming
+              </Chip>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="p-3.5 rounded-2xl bg-brand-50 border border-brand-200 flex items-center justify-between">
+        <div>
+          <div className="text-xs text-brand-700">Hisoblangan miqdor</div>
+          <div className="text-lg font-extrabold text-brand-950 tabular-nums">
+            {qtyKg} {product.base_unit_name}
+          </div>
+        </div>
+        <div className="text-right">
+          <div className="text-xs text-brand-700">Jami summa</div>
+          <div className="text-lg font-extrabold text-brand-700 tabular-nums">{formatUZS(totalUzs)}</div>
+        </div>
+      </div>
+
+      <Btn disabled={qtyKg <= 0} onClick={() => onAdd(qtyKg)}>
+        Savatga qo&apos;shish ({qtyKg} {product.base_unit_name})
+      </Btn>
+    </Sheet>
   );
 }
 
@@ -975,6 +1307,9 @@ interface CheckoutProps {
   needed: Record<string, number>;
   customers: LocalCustomer[];
   customer: LocalCustomer | null;
+  initialMode?: PayMode;
+  initialDueDate?: string;
+  initialGiven?: number;
   onCustomer: (c: LocalCustomer | null) => void;
   onClose: () => void;
   onDone: (sale: LocalSale) => void;
@@ -989,15 +1324,15 @@ const Profit = ({ value }: { value: number | null }) =>
     <b className={value < 0 ? "text-rose-600" : "text-emerald-700"}>{formatUZS(value)}</b>
   );
 
-function Checkout({ user, lines, total, cost, needed, customers, customer, onCustomer, onClose, onDone }: CheckoutProps) {
-  const [mode, setMode] = useState<PayMode>("CASH");
+function Checkout({ user, lines, total, cost, needed, customers, customer, initialMode, initialDueDate, initialGiven, onCustomer, onClose, onDone }: CheckoutProps) {
+  const [mode, setMode] = useState<PayMode>(initialMode || "CASH");
   const [discount, setDiscount] = useState("");
   const [percent, setPercent] = useState(false);
-  const [given, setGiven] = useState("");
+  const [given, setGiven] = useState(initialGiven ? String(initialGiven) : "");
   const [cardPart, setCardPart] = useState("");
   const [downPayment, setDownPayment] = useState("");
   const [downMethod, setDownMethod] = useState<"CASH" | "CARD">("CASH");
-  const [dueDate, setDueDate] = useState(addDays(7));
+  const [dueDate, setDueDate] = useState(initialDueDate || addDays(7));
   const [search, setSearch] = useState("");
   const [address, setAddress] = useState("");
   const [newName, setNewName] = useState("");
@@ -1174,14 +1509,35 @@ function Checkout({ user, lines, total, cost, needed, customers, customer, onCus
 
       {can(user, "can_give_discount") && (
         <Field label="Chegirma">
-          <div className="flex gap-2">
-            <NumInput value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0" />
-            <Chip active={!percent} onClick={() => setPercent(false)}>
-              so&apos;m
-            </Chip>
-            <Chip active={percent} onClick={() => setPercent(true)}>
-              %
-            </Chip>
+          <div className="space-y-1.5">
+            <div className="flex gap-2">
+              <NumInput value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0" />
+              <Chip active={!percent} onClick={() => setPercent(false)}>
+                so&apos;m
+              </Chip>
+              <Chip active={percent} onClick={() => setPercent(true)}>
+                %
+              </Chip>
+            </div>
+            <div className="flex gap-1.5 flex-wrap">
+              {[5, 10, 15].map((pct) => (
+                <Chip
+                  key={pct}
+                  active={percent && discount === String(pct)}
+                  onClick={() => {
+                    setPercent(true);
+                    setDiscount(String(pct));
+                  }}
+                >
+                  {pct}%
+                </Chip>
+              ))}
+              {discount && (
+                <Chip active={false} onClick={() => setDiscount("")}>
+                  Tozalash
+                </Chip>
+              )}
+            </div>
           </div>
         </Field>
       )}
@@ -1205,12 +1561,24 @@ function Checkout({ user, lines, total, cost, needed, customers, customer, onCus
       </div>
 
       {mode === "CASH" && (
-        <div className="grid grid-cols-2 gap-3 items-end">
-          <Field label="Mijoz berdi (ixtiyoriy)">
-            <NumInput value={given} onChange={(e) => setGiven(e.target.value)} placeholder={String(net)} />
-          </Field>
-          <div className="pb-2 text-sm">
-            Qaytim: <b className="text-emerald-700">{formatUZS(Math.max(0, change))}</b>
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-3 items-end">
+            <Field label="Mijoz berdi (ixtiyoriy)">
+              <NumInput value={given} onChange={(e) => setGiven(e.target.value)} placeholder={String(net)} />
+            </Field>
+            <div className="pb-2 text-sm">
+              Qaytim: <b className="text-emerald-700 text-base tabular-nums">{formatUZS(Math.max(0, change))}</b>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <Chip active={!given || parseNum(given) === net} onClick={() => setGiven(String(net))}>
+              Aniq
+            </Chip>
+            {[10000, 20000, 50000, 100000, 200000].filter((b) => b >= net).slice(0, 4).map((bill) => (
+              <Chip key={bill} active={parseNum(given) === bill} onClick={() => setGiven(String(bill))}>
+                {(bill / 1000).toLocaleString("ru-RU")} ming
+              </Chip>
+            ))}
           </div>
         </div>
       )}
@@ -1298,6 +1666,315 @@ function Checkout({ user, lines, total, cost, needed, customers, customer, onCus
       <Btn disabled={busy || Boolean(problem)} onClick={finalize}>
         {busy ? "Saqlanmoqda..." : "Savdoni yakunlash"}
       </Btn>
+    </Sheet>
+  );
+}
+
+function QuickAddBarcodeSheet({
+  initialInput,
+  categories,
+  onClose,
+  onSaved,
+}: {
+  initialInput: string;
+  categories: LocalCategory[];
+  onClose: () => void;
+  onSaved: (product: LocalProduct) => void;
+}) {
+  const looksLikeBarcode = /^[0-9]{6,}$/.test(initialInput.trim());
+  const [barcode, setBarcode] = useState(looksLikeBarcode ? initialInput.trim() : "");
+  const [name, setName] = useState(looksLikeBarcode ? "" : initialInput.trim());
+  const [sellPrice, setSellPrice] = useState("");
+  const [costPrice, setCostPrice] = useState("");
+  const [stockQty, setStockQty] = useState("10");
+  const [unit, setUnit] = useState("dona");
+  const [categoryId, setCategoryId] = useState<string>("");
+  const [imageUrl, setImageUrl] = useState("");
+  const [lookupStatus, setLookupStatus] = useState<"idle" | "loading" | "found" | "miss">(
+    looksLikeBarcode ? "loading" : "idle"
+  );
+  const [lookupSource, setLookupSource] = useState("");
+  const [webSearch, setWebSearch] = useState(false);
+  const [aiHint, setAiHint] = useState<{ text: string; url?: string } | null>(null);
+  const photoRef = useRef<HTMLInputElement | null>(null);
+  const aiEnabled = getShopMeta()?.ai_enabled !== false && navigator.onLine;
+  const [units, setUnits] = useState<LocalUnit[]>([]);
+  const { busy, run } = useBusy();
+  const priceRef = useRef<HTMLInputElement | null>(null);
+  const nameRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    db.units.toArray().then((u) => {
+      setUnits(u);
+      if (u.length && !u.some((x) => x.short_name === unit)) {
+        setUnit(u[0].short_name);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!looksLikeBarcode) {
+      setTimeout(() => priceRef.current?.focus(), 120);
+      return;
+    }
+    let cancelled = false;
+    setLookupStatus("loading");
+    lookupCatalog(initialInput)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.found && res.name) {
+          setName(res.name);
+          if (res.image_url) setImageUrl(res.image_url);
+          if (res.unit_short) setUnit(res.unit_short);
+          if (res.category_id) setCategoryId(String(res.category_id));
+          setLookupSource(res.source || "");
+          setLookupStatus("found");
+          setTimeout(() => priceRef.current?.focus(), 100);
+        } else {
+          setLookupStatus("miss");
+          setTimeout(() => nameRef.current?.focus(), 100);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLookupStatus("miss");
+        setTimeout(() => nameRef.current?.focus(), 100);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialInput, looksLikeBarcode]);
+
+  useEffect(() => {
+    if (lookupStatus !== "miss" || !aiEnabled) return;
+    api<{ enabled: boolean; web_search: boolean }>("/ai/status/")
+      .then((s) => setWebSearch(s.enabled && s.web_search))
+      .catch(() => undefined);
+  }, [lookupStatus, aiEnabled]);
+
+  /** Qadoq yozuvidan nomini o'qiydi. Skanerlangan shtrix-kod o'zgarmaydi. */
+  const readPackage = (file: File | undefined) => {
+    if (!file) return;
+    run(async () => {
+      const fd = new FormData();
+      fd.append("image", file);
+      const res = await api<{ name: string; category_id: number | null; unit_short: string }>("/ai/identify-product/", "POST", fd);
+      if (!res.name) throw new Error("Qadoqdagi yozuv o'qilmadi. Yaqinroqdan oling yoki nomini yozing");
+      setName(res.name);
+      if (res.category_id) setCategoryId(String(res.category_id));
+      if (res.unit_short) setUnit(res.unit_short);
+      setAiHint({ text: "AI qadoqdan o'qidi. Nomini tekshirib, narxini yozing." });
+      setTimeout(() => priceRef.current?.focus(), 100);
+    });
+  };
+
+  const searchWeb = () =>
+    run(async () => {
+      const res = await api<{ found: boolean; name?: string; source_url?: string; source_title?: string }>("/ai/find-barcode/", "POST", { code: barcode });
+      if (!res.found || !res.name) {
+        setAiHint({ text: "Internetda ham topilmadi. Qadoqni rasmga oling yoki nomini yozing." });
+        return;
+      }
+      setName(res.name);
+      setAiHint({ text: `AI internetdan topdi (${res.source_title || "manba"}). Qadoqdagi nom bilan solishtiring.`, url: res.source_url });
+      setTimeout(() => priceRef.current?.focus(), 100);
+    });
+
+  const save = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    run(async () => {
+      const cleanName = name.trim();
+      const cleanBarcode = normalizeBarcode(barcode);
+      const sell = round2(parseNum(sellPrice));
+      const cost = costPrice.trim() ? round2(parseNum(costPrice)) : 0;
+      const qty = Math.max(1, round3(parseNum(stockQty) || 1));
+      if (!cleanName) throw new Error("Mahsulot nomini kiriting");
+      if (sell <= 0) throw new Error("Sotish narxini kiriting");
+      if (looksMisread(cleanBarcode) && !(await confirmAsk(...misreadWarning(cleanBarcode)))) return;
+      if (cleanBarcode && findByCode(await db.products.toArray(), cleanBarcode)) {
+        throw new Error("Bu shtrix-kodli mahsulot omborda allaqachon bor");
+      }
+      const matchedUnit = units.find((u) => u.short_name.toLowerCase() === unit.toLowerCase()) ?? units[0];
+      const finalUnit = matchedUnit?.short_name || unit || "dona";
+      const uuid = makeUuid();
+      const row: LocalProduct = {
+        client_uuid: uuid,
+        name: cleanName,
+        barcode: cleanBarcode,
+        category_id: categoryId ? Number(categoryId) : null,
+        base_unit_id: matchedUnit?.id,
+        base_unit_name: finalUnit,
+        price_currency: "UZS",
+        cost_price: cost,
+        sell_price: sell,
+        wholesale_price: null,
+        cost_price_usd: null,
+        sell_price_usd: null,
+        wholesale_price_usd: null,
+        stock_qty: qty,
+        min_stock: 0,
+        warehouse_location: "",
+        expiry_date: null,
+        is_quick_item: false,
+        attributes_note: "",
+        image_url: imageUrl.trim(),
+        conversions: [],
+        updated_at: new Date().toISOString(),
+      };
+      await db.transaction("rw", [db.products, db.sync_queue], async () => {
+        await db.products.add(row);
+        await enqueueOp(uuid, "product_upsert", {
+          name: row.name,
+          barcode: row.barcode,
+          category_id: row.category_id,
+          base_unit_id: matchedUnit?.id,
+          base_unit_uuid: matchedUnit?.client_uuid,
+          price_currency: "UZS",
+          cost_price: cost,
+          sell_price: sell,
+          wholesale_price: null,
+          initial_stock_qty: qty,
+          min_stock: 0,
+          warehouse_location: "",
+          image_url: row.image_url,
+        });
+      });
+      onSaved(row);
+    });
+  };
+
+  return (
+    <Sheet title="Tezkor qo'shish va sotish" onClose={onClose}>
+      <form onSubmit={save} className="space-y-3">
+        {lookupStatus === "loading" && (
+          <div className="p-3 rounded-2xl bg-brand-50 text-brand-800 text-xs font-semibold flex items-center gap-2">
+            <Sparkles className="w-4 h-4 animate-pulse shrink-0" />
+            Shtrix-kod (#{barcode}) umumiy bazadan qidirilmoqda...
+          </div>
+        )}
+        {lookupStatus === "found" && (
+          <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-3">
+            {imageUrl ? (
+              <img src={imageUrl} alt={name} className="w-12 h-12 rounded-xl object-cover border border-emerald-200 bg-white shrink-0" />
+            ) : (
+              <Avatar name={name || "T"} className="w-12 h-12" />
+            )}
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-emerald-800">{sourceLabel(lookupSource)}</div>
+              <div className="text-[11px] text-emerald-700 mt-0.5">Faqat sotish narxini yozib &laquo;Saqlash&raquo; ni bosing.</div>
+            </div>
+          </div>
+        )}
+        {lookupStatus === "miss" && (
+          <div className="p-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+            Bu shtrix-kod bazada yangi. Bir marta kiritsangiz, keyingi safar 1 soniyada chiqadi!
+            {aiEnabled && (
+              <div className="flex flex-wrap gap-2 mt-2">
+                <input
+                  ref={photoRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => {
+                    readPackage(e.target.files?.[0]);
+                    e.target.value = "";
+                  }}
+                />
+                <Btn small tone="gray" disabled={busy} onClick={() => photoRef.current?.click()}>
+                  <Sparkles className="w-3.5 h-3.5 text-brand-600" /> {busy ? "AI o'qiyapti..." : "Qadoqni rasmga olish"}
+                </Btn>
+                {webSearch && (
+                  <Btn small tone="gray" disabled={busy} onClick={searchWeb}>
+                    Internetdan qidirish
+                  </Btn>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        {aiHint && (
+          <div role="status" className="p-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-950">
+            {aiHint.text}
+            {aiHint.url && /^https?:/.test(aiHint.url) && (
+              <a href={aiHint.url} target="_blank" rel="noreferrer" className="ml-1 underline">
+                Manbani ochish
+              </a>
+            )}
+          </div>
+        )}
+
+        <Field label="Mahsulot nomi">
+          <input
+            ref={nameRef}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Masalan: Pepsi 1.5 L"
+            className={inputCls}
+          />
+        </Field>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <Field label="Sotish narxi (so'm) *">
+            <input
+              ref={priceRef}
+              type="text"
+              inputMode="decimal"
+              value={sellPrice}
+              onChange={(e) => setSellPrice(e.target.value)}
+              placeholder="12 000"
+              className={`${inputCls} !text-lg !font-extrabold !text-brand-800`}
+            />
+          </Field>
+          <Field label="Kelish narxi (ixtiyoriy)">
+            <NumInput value={costPrice} onChange={(e) => setCostPrice(e.target.value)} placeholder="9 500" />
+          </Field>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <Field label="Javondagi qoldiq">
+            <NumInput value={stockQty} onChange={(e) => setStockQty(e.target.value)} placeholder="10" />
+          </Field>
+          <Field label="Birlik">
+            <select value={unit} onChange={(e) => setUnit(e.target.value)} className={inputCls}>
+              {(units.length ? units : [{ client_uuid: "d", name: "Dona", short_name: "dona" } as LocalUnit]).map((u) => (
+                <option key={u.client_uuid} value={u.short_name}>
+                  {u.name} ({u.short_name})
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-semibold text-slate-500 mr-1">Qoldiq:</span>
+          {["1", "5", "10", "20", "50"].map((q) => (
+            <Chip key={q} active={stockQty === q} onClick={() => setStockQty(q)}>
+              {q} {unit}
+            </Chip>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <Field label="Shtrix-kod">
+            <input value={barcode} onChange={(e) => setBarcode(e.target.value)} placeholder="47800..." className={`${inputCls} font-mono text-xs`} />
+          </Field>
+          <Field label="Kategoriya">
+            <select value={categoryId} onChange={(e) => setCategoryId(e.target.value)} className={inputCls}>
+              <option value="">Tanlanmagan</option>
+              {categories.map((c) => (
+                <option key={c.client_uuid} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+
+        <Btn type="submit" disabled={busy}>
+          {busy ? "Saqlanmoqda..." : "Saqlash va savatga qo'shish →"}
+        </Btn>
+      </form>
     </Sheet>
   );
 }

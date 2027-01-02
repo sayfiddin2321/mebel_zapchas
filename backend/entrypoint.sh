@@ -4,5 +4,7 @@ set -e
 if [ "$1" = "gunicorn" ]; then
   python manage.py migrate --noinput
   python manage.py createcachetable
+  # Umumiy shtrix-kod bazasi: faqat yangi kodlar qo'shiladi
+  python manage.py seed_catalog || true
 fi
 exec "$@"

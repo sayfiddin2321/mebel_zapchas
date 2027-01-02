@@ -21,6 +21,7 @@ class PlanSerializer(serializers.ModelSerializer):
             "price_yearly",
             "max_employees",
             "monthly_sms_limit",
+            "ai_enabled",
             "is_active",
             "shops_count",
             "created_at",
@@ -43,6 +44,7 @@ class ShopSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "name",
+            "shop_type",
             "phone",
             "address",
             "currency",
@@ -50,6 +52,7 @@ class ShopSerializer(serializers.ModelSerializer):
             "plan",
             "plan_name",
             "is_active",
+            "ai_enabled",
             "subscription_expires_at",
             "sms_enabled",
             "sms_sender_name",
@@ -79,6 +82,8 @@ class ShopSerializer(serializers.ModelSerializer):
 
 class CreateShopWithOwnerSerializer(serializers.Serializer):
     shop_name = serializers.CharField(max_length=150)
+    shop_type = serializers.ChoiceField(choices=["BAZA", "MARKET", "DOKON"], required=False, default="BAZA")
+    ai_enabled = serializers.BooleanField(required=False, default=True)
     shop_phone = serializers.CharField(max_length=20)
     address = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
     plan_id = serializers.IntegerField(required=False, allow_null=True)
@@ -105,6 +110,8 @@ class CreateShopWithOwnerSerializer(serializers.Serializer):
         expires = timezone.localdate() + timedelta(days=validated_data.get("subscription_days", 30))
         shop = Shop.objects.create(
             name=validated_data["shop_name"],
+            shop_type=validated_data.get("shop_type", "BAZA"),
+            ai_enabled=validated_data.get("ai_enabled", plan.ai_enabled if plan else True),
             phone=validated_data["shop_phone"],
             address=validated_data.get("address", ""),
             plan=plan,
@@ -144,6 +151,9 @@ class CreateShopWithOwnerSerializer(serializers.Serializer):
             can_view_reports=True,
             can_view_cost_price=True,
         )
+        from apps.telegram_bot.alerts import notify_admin_new_shop
+
+        transaction.on_commit(lambda s=shop, o=owner: notify_admin_new_shop(s, o.full_name, o.phone))
         return {"shop": shop, "owner": owner}
 
 
@@ -171,6 +181,9 @@ class SubscriptionPaymentSerializer(serializers.ModelSerializer):
         shop = payment.shop
         shop.plan = payment.plan
         shop.subscription_expires_at = payment.valid_until
+        from apps.telegram_bot.alerts import notify_admin_payment
+
+        transaction.on_commit(lambda p=payment: notify_admin_payment(p))
         shop.is_active = True
         if payment.plan:
             shop.sms_balance += payment.plan.monthly_sms_limit

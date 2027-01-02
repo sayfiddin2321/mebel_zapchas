@@ -54,7 +54,7 @@ export function Chip({ active, children, onClick }: { active: boolean; children:
 }
 
 /** Telefonda pastdan chiqadi, kompyuterda o'rtada ochiladi. */
-export function Sheet({ title, onClose, children }: { title: ReactNode; onClose: () => void; children: ReactNode }) {
+export function Sheet({ title, onClose, wide, children }: { title: ReactNode; onClose: () => void; wide?: boolean; children: ReactNode }) {
   useBack(onClose);
   return (
     <div className="fixed inset-0 z-50 bg-brand-950/50 flex items-end lg:items-center justify-center p-0 lg:p-4" onClick={onClose}>
@@ -63,7 +63,7 @@ export function Sheet({ title, onClose, children }: { title: ReactNode; onClose:
         aria-modal="true"
         data-lenis-prevent
         onClick={(e) => e.stopPropagation()}
-        className="sheet w-full max-w-[540px] bg-white rounded-t-[28px] lg:rounded-[28px] px-4 sm:px-5 pt-3 lg:pt-5 space-y-4 max-h-[90dvh] overflow-y-auto overflow-x-hidden shadow-lift"
+        className={`sheet w-full ${wide ? "max-w-[780px]" : "max-w-[540px]"} bg-white rounded-t-[28px] lg:rounded-[28px] px-4 sm:px-5 pt-3 lg:pt-5 space-y-4 max-h-[92dvh] overflow-y-auto overflow-x-hidden shadow-lift`}
       >
         <div className="lg:hidden w-10 h-1 rounded-full bg-slate-200 mx-auto" />
         <div className="flex items-center justify-between gap-3">

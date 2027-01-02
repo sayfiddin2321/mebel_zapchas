@@ -8,6 +8,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 from apps.common.exceptions import BusinessError
 from apps.common.utils import MONEY, QTY, to_decimal
+from apps.inventory.catalog import contribute_to_global_catalog, find_shop_product
 from apps.inventory.models import Category, Product, Unit
 from apps.inventory.services import create_product, log_price_change, refresh_usd_prices
 
@@ -185,7 +186,7 @@ def import_products(*, shop, user, upload) -> dict:
 
                     barcode = _text(cell("Shtrix-kod"))[:64]
                     active = Product.objects.filter(shop=shop, is_deleted=False)
-                    product = active.filter(barcode=barcode).first() if barcode else active.filter(name__iexact=name).first()
+                    product = find_shop_product(shop, barcode) if barcode else active.filter(name__iexact=name).first()
                     if product:
                         # Mavjud mahsulotning qoldig'iga tegilmaydi: u kirim yoki inventarizatsiya bilan o'zgaradi
                         old_cost, old_sell = product.cost_price, product.sell_price
@@ -194,6 +195,7 @@ def import_products(*, shop, user, upload) -> dict:
                             setattr(product, key, value)
                         refresh_usd_prices(product, *changed)
                         product.save()
+                        contribute_to_global_catalog(product)
                         log_price_change(product, old_cost, old_sell, user)
                         outcome = "updated"
                     else:

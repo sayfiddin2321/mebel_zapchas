@@ -13,6 +13,7 @@ class Plan(models.Model):
     price_yearly = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     max_employees = models.PositiveIntegerField(default=5)
     monthly_sms_limit = models.PositiveIntegerField(default=500)
+    ai_enabled = models.BooleanField(default=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -24,13 +25,21 @@ class Plan(models.Model):
 
 
 class Shop(models.Model):
+    SHOP_TYPE_CHOICES = [
+        ("BAZA", "Qurilish / Santexnika / Mebel / Optom"),
+        ("MARKET", "Oziq-ovqat / Minimarket"),
+        ("DOKON", "Kiyim / Texnika / Universal"),
+    ]
+
     name = models.CharField(max_length=150)
+    shop_type = models.CharField(max_length=16, choices=SHOP_TYPE_CHOICES, default="BAZA", db_index=True)
     phone = models.CharField(max_length=20)
     address = models.CharField(max_length=255, blank=True, default="")
     currency = models.CharField(max_length=10, default="UZS")
     usd_rate = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("12900.00"))
     plan = models.ForeignKey(Plan, on_delete=models.SET_NULL, null=True, blank=True, related_name="shops")
     is_active = models.BooleanField(default=True, db_index=True)
+    ai_enabled = models.BooleanField(default=True)
     subscription_expires_at = models.DateField(null=True, blank=True)
     sms_enabled = models.BooleanField(default=True)
     allow_negative_stock = models.BooleanField(default=False)

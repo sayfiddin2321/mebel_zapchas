@@ -7,9 +7,9 @@ from django.db.models.functions import TruncDate
 from django.utils import timezone
 
 from apps.hr.models import PayrollTransaction
-from apps.inventory.models import Product, StockIn, StockMovement
+from apps.inventory.models import Product, StockIn, StockMovement, SupplierPayment
 from apps.nasiya.models import DebtPayment
-from apps.sales.models import Expense, Sale, SaleItem, SaleReturn, SaleReturnItem
+from apps.sales.models import CashboxTransaction, Expense, Sale, SaleItem, SaleReturn, SaleReturnItem
 
 ZERO = Decimal("0")
 
@@ -50,6 +50,23 @@ def period_totals(shop, start, end) -> dict:
     salaries = _sum(
         PayrollTransaction.objects.filter(**base, tx_type__in=["ADVANCE", "SALARY_PAYMENT"], **_between("created_at", bounds)), "amount"
     )
+    stock_in_agg = StockIn.objects.filter(**base, **_between("occurred_at", bounds)).aggregate(
+        total=Sum("total_cost"), paid=Sum("paid_amount"), debt=Sum("debt_amount"), count=Count("id")
+    )
+    stock_in_agg = {k: v or ZERO for k, v in stock_in_agg.items()}
+    supplier_payments = _sum(SupplierPayment.objects.filter(**base, **_between("paid_at", bounds)), "amount")
+
+    sales_paid_cash = _sum(
+        CashboxTransaction.objects.filter(**base, direction="IN", source="SALE", payment_method="CASH", **_between("occurred_at", bounds)),
+        "amount",
+    )
+    sales_paid_card = _sum(
+        CashboxTransaction.objects.filter(**base, direction="IN", source="SALE", payment_method="CARD", **_between("occurred_at", bounds)),
+        "amount",
+    )
+    cash_in_total = _sum(CashboxTransaction.objects.filter(**base, direction="IN", **_between("occurred_at", bounds)), "amount")
+    cash_out_total = _sum(CashboxTransaction.objects.filter(**base, direction="OUT", **_between("occurred_at", bounds)), "amount")
+
     net_sales = sales["total"] - sales["discount"] - returns["amount"]
     cogs = sales["cost"] - returns["cost"]
     losses = (moves["lost"] or ZERO) - (moves["found"] or ZERO)
@@ -63,15 +80,23 @@ def period_totals(shop, start, end) -> dict:
         "refunds_total": returns["refund"],
         "net_sales": net_sales,
         "cash_from_sales": sales["paid"],
+        "sales_cash": sales_paid_cash,
+        "sales_card": sales_paid_card,
         "nasiya_issued": sales["debt"],
         "nasiya_collected": _sum(DebtPayment.objects.filter(**base, **_between("paid_at", bounds)), "amount"),
+        "cash_in_total": cash_in_total,
+        "cash_out_total": cash_out_total,
         "cogs_total": cogs,
         "gross_profit": gross_profit,
         "expenses_total": expenses,
         "salaries_total": salaries,
         "stock_losses": losses,
         "net_profit": gross_profit - expenses - salaries - losses,
-        "stock_in_total": _sum(StockIn.objects.filter(**base, **_between("occurred_at", bounds)), "total_cost"),
+        "stock_in_count": int(stock_in_agg["count"]),
+        "stock_in_total": stock_in_agg["total"],
+        "stock_in_paid": stock_in_agg["paid"],
+        "stock_in_debt": stock_in_agg["debt"],
+        "supplier_payments_total": supplier_payments,
     }
 
 
@@ -180,7 +205,31 @@ def dead_stock(shop, days=60, limit=50) -> list[dict]:
 
 
 def stock_value(shop) -> dict:
-    agg = Product.objects.filter(shop=shop, is_deleted=False, stock_qty__gt=0).aggregate(
-        cost=Sum(F("stock_qty") * F("cost_price")), sell=Sum(F("stock_qty") * F("sell_price"))
+    qs = Product.objects.filter(shop=shop, is_deleted=False, stock_qty__gt=0)
+    agg = qs.aggregate(
+        cost=Sum(F("stock_qty") * F("cost_price")),
+        sell=Sum(F("stock_qty") * F("sell_price")),
+        count=Count("id"),
+        total_qty=Sum("stock_qty"),
     )
-    return {"cost": round(float(agg["cost"] or 0), 2), "sell": round(float(agg["sell"] or 0), 2)}
+    cost = round(float(agg["cost"] or 0), 2)
+    sell = round(float(agg["sell"] or 0), 2)
+    return {
+        "cost": cost,
+        "sell": sell,
+        "expected_profit": round(sell - cost, 2),
+        "products_count": int(agg["count"] or 0),
+        "total_qty": round(float(agg["total_qty"] or 0), 3),
+    }
+
+
+def cashbox_summary(shop) -> dict:
+    agg = CashboxTransaction.objects.filter(shop=shop, is_deleted=False).aggregate(
+        cash_in=Sum("amount", filter=Q(direction="IN", payment_method="CASH")),
+        cash_out=Sum("amount", filter=Q(direction="OUT", payment_method="CASH")),
+        card_in=Sum("amount", filter=Q(direction="IN", payment_method="CARD")),
+        card_out=Sum("amount", filter=Q(direction="OUT", payment_method="CARD")),
+    )
+    cash_bal = round(float((agg["cash_in"] or ZERO) - (agg["cash_out"] or ZERO)), 2)
+    card_bal = round(float((agg["card_in"] or ZERO) - (agg["card_out"] or ZERO)), 2)
+    return {"cash": cash_bal, "card": card_bal, "total": round(cash_bal + card_bal, 2)}

@@ -287,6 +287,9 @@ def create_sale(
             shop=shop, user=user, action="UPDATE", entity_type="Sale", entity_id=sale.id,
             summary=f"DIQQAT! Savdo #{sale.id}: {problem}",
         )
+    from apps.telegram_bot.alerts import notify_sale_alerts
+
+    transaction.on_commit(lambda s=sale: notify_sale_alerts(s))
     return sale
 
 
@@ -369,6 +372,9 @@ def create_return(*, sale, user, items=None, reason="", refund_method=None, clie
         shop=sale.shop, user=user, action="UPDATE", entity_type="Sale", entity_id=sale.id,
         summary=f"Savdo #{sale.id} {kind} qaytarildi: {amount:g} ({ret.reason})",
     )
+    from apps.telegram_bot.alerts import notify_return_alert
+
+    transaction.on_commit(lambda r=ret: notify_return_alert(r))
     return ret
 
 
@@ -392,6 +398,13 @@ def create_expense(*, shop, user, category, amount, payment_method="CASH", note=
         reference_id=f"EXP-{expense.id}", note=f"{expense.get_category_display()}: {expense.note}",
         occurred_at=expense.occurred_at,
     )
+    from apps.telegram_bot.alerts import notify_cash_out_alert
+
+    transaction.on_commit(
+        lambda e=expense: notify_cash_out_alert(
+            e.shop, e.created_by, e.amount, e.payment_method, f"{e.get_category_display()}: {e.note}", kind="Xarajat"
+        )
+    )
     return expense
 
 
@@ -399,11 +412,18 @@ def create_expense(*, shop, user, category, amount, payment_method="CASH", note=
 def create_manual_cash(*, shop, user, direction, amount, payment_method="CASH", note="", occurred_at=None):
     if direction not in ("IN", "OUT"):
         raise BusinessError("Yo'nalish noto'g'ri.")
-    return record_cash(
+    tx = record_cash(
         shop=shop, user=user, direction=direction, source="MANUAL", method=payment_method,
         amount=to_decimal(amount, "Summa", positive=True, quant=MONEY),
         note=note or "Qo'lda kiritilgan", occurred_at=parse_client_datetime(occurred_at),
     )
+    if direction == "OUT":
+        from apps.telegram_bot.alerts import notify_cash_out_alert
+
+        transaction.on_commit(
+            lambda t=tx: notify_cash_out_alert(t.shop, user, t.amount, t.payment_method, t.note, kind="Kassadan pul olish")
+        )
+    return tx
 
 
 def reverse_cash(*, shop, user, reference_id, note):

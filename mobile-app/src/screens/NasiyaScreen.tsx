@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CalendarClock, CheckCircle2, Clock, CloudDownload, MapPin, Phone } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Building2, CalendarClock, CheckCircle2, Clock, CloudDownload, MapPin, Phone, Truck } from "lucide-react";
 import { db, enqueueOp, makeUuid, type LocalDebt } from "../lib/db";
 import { api, type Page } from "../lib/api";
 import { addDays, formatUZS, localDate, localDateTime, matchesSearch, parseNum, round2 } from "../lib/util";
@@ -10,6 +10,23 @@ const SMS_LABELS: Record<string, string> = { PENDING: "Kutilmoqda", SENDING: "Yu
 const MONTHS = ["yan", "fev", "mar", "apr", "may", "iyn", "iyl", "avg", "sen", "okt", "noy", "dek"];
 
 type Filter = "ALL" | "OVERDUE" | "TODAY" | "PAID";
+type DebtTab = "GIVEN" | "TAKEN";
+type SupFilter = "DEBT" | "ALL" | "PAID";
+
+interface SupplierRow {
+  id: number;
+  name: string;
+  phone: string;
+  company: string;
+  balance: string;
+  note?: string;
+}
+
+interface SupplierHistory {
+  supplier: SupplierRow;
+  stock_ins: Array<{ id: number; occurred_at: string; total_cost: string; paid_amount: string; debt_amount: string; note: string }>;
+  payments: Array<{ id: number; paid_at: string; amount: string; payment_method: string; note: string; created_by_name: string }>;
+}
 
 interface Props {
   onDataChanged: () => void;
@@ -27,16 +44,27 @@ function dueInfo(d: LocalDebt): { text: string; tone: string } {
 }
 
 export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
+  const [tab, setTab] = useState<DebtTab>("GIVEN");
   const [debts, setDebts] = useState<LocalDebt[]>([]);
   const [filter, setFilter] = useState<Filter>("ALL");
+  const [supFilter, setSupFilter] = useState<SupFilter>("DEBT");
+  const [suppliers, setSuppliers] = useState<SupplierRow[]>([]);
+  const [openSup, setOpenSup] = useState<SupplierRow | null>(null);
   const [query, setQuery] = useState("");
   const [openUuid, setOpenUuid] = useState<string | null>(null);
   const [archiveRows, setArchiveRows] = useState<LocalDebt[] | null>(null);
   const { busy: loadingArchive, run: runArchive } = useBusy();
   const ref = useGsapStagger([]);
 
+  const loadSuppliers = () => {
+    api<Page<SupplierRow>>("/inventory/suppliers/?page_size=200")
+      .then((res) => setSuppliers(res.results || []))
+      .catch(() => undefined);
+  };
+
   useEffect(() => {
     db.debts.toArray().then((rows) => setDebts(rows.sort((a, b) => a.due_date.localeCompare(b.due_date))));
+    loadSuppliers();
   }, [refreshTick]);
 
   const loadFullPaidArchive = () =>
@@ -74,6 +102,17 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
     PAID: archiveRows ?? debts.filter((d) => d.status === "PAID"),
   };
   const sum = (rows: LocalDebt[]) => rows.reduce((a, d) => a + d.remaining_amount, 0);
+  const customerTotal = sum(active);
+  const supplierTotal = suppliers.reduce((a, s) => a + Math.max(0, Number(s.balance || 0)), 0);
+  const netBalance = customerTotal - supplierTotal;
+
+  const supGroups: Record<SupFilter, SupplierRow[]> = {
+    DEBT: suppliers.filter((s) => Number(s.balance || 0) > 0).sort((a, b) => Number(b.balance) - Number(a.balance)),
+    ALL: [...suppliers].sort((a, b) => Number(b.balance) - Number(a.balance)),
+    PAID: suppliers.filter((s) => Number(s.balance || 0) <= 0),
+  };
+  const foundSuppliers = supGroups[supFilter].filter((s) => matchesSearch(`${s.name} ${s.phone} ${s.company}`, query));
+
   const found = groups[filter].filter((d) =>
     matchesSearch(`${d.customer_name} ${d.customer_phone} ${d.customer_address ?? ""} ${d.items_summary ?? ""}`, query)
   );
@@ -83,37 +122,174 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
   return (
     <div ref={ref} className="p-4 pt-1 pb-32 lg:pb-8 space-y-4">
       <section className="gsap-item hero p-5 lg:p-7">
-        <div className="text-xs text-brand-100">Mijozlardagi jami nasiya</div>
-        <div className="text-[34px] leading-tight font-bold tracking-tight mt-1">{formatUZS(sum(active))}</div>
-        <div className="grid grid-cols-2 gap-2 mt-4 max-w-xl">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <div className="text-xs text-brand-100">
+              {tab === "GIVEN" ? "Mijozlardan olinadigan (Do'kon bergan)" : "Ta'minotchilarga beriladigan (Do'kon olgan)"}
+            </div>
+            <div className="text-[32px] leading-tight font-bold tracking-tight mt-1 tabular-nums">
+              {formatUZS(tab === "GIVEN" ? customerTotal : supplierTotal)}
+            </div>
+          </div>
+          <div className="rounded-2xl bg-white/10 px-3.5 py-2 text-xs">
+            <div className="text-brand-100">Sof qarz balansi</div>
+            <div className="text-sm font-extrabold tabular-nums mt-0.5">
+              {netBalance >= 0 ? "+" : ""}
+              {formatUZS(netBalance)}
+            </div>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-4 max-w-2xl">
           <div className="rounded-2xl bg-white/10 p-3">
-            <div className="text-xs text-brand-100">Muddati o&apos;tgan</div>
-            <div className="text-sm font-bold mt-0.5">{formatUZS(sum(groups.OVERDUE))}</div>
+            <div className="text-xs text-brand-100">Biz bergan (mijozlar)</div>
+            <div className="text-sm font-bold mt-0.5 tabular-nums">{formatUZS(customerTotal)}</div>
           </div>
           <div className="rounded-2xl bg-white/10 p-3">
-            <div className="text-xs text-brand-100">Bugungi muddat</div>
-            <div className="text-sm font-bold mt-0.5">{formatUZS(sum(groups.TODAY))}</div>
+            <div className="text-xs text-brand-100">Biz olgan (ta&apos;minotchi)</div>
+            <div className="text-sm font-bold mt-0.5 tabular-nums">{formatUZS(supplierTotal)}</div>
+          </div>
+          <div className="rounded-2xl bg-white/10 p-3 col-span-2 sm:col-span-1">
+            <div className="text-xs text-brand-100">Muddati o&apos;tgan / Bugun</div>
+            <div className="text-sm font-bold mt-0.5 tabular-nums">
+              {groups.OVERDUE.length} ta / {groups.TODAY.length} ta
+            </div>
           </div>
         </div>
       </section>
 
-      <SearchBox value={query} onChange={setQuery} placeholder="Ism, telefon yoki manzil" />
-      <div className="flex gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 lg:mx-0 lg:px-0">
-        {([["ALL", "Faol"], ["OVERDUE", "Muddati o'tgan"], ["TODAY", "Bugun"], ["PAID", "Yopilgan"]] as Array<[Filter, string]>).map(([id, label]) => (
-          <Chip key={id} active={filter === id} onClick={() => setFilter(id)}>
-            {label} · {groups[id].length}
-          </Chip>
-        ))}
+      {/* 2 ta asosiy qarz bo'limi: Do'kon bergan vs Do'kon olgan */}
+      <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-white border border-slate-200/80 shadow-sm">
+        <button
+          type="button"
+          onClick={() => setTab("GIVEN")}
+          className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition ${
+            tab === "GIVEN" ? "bg-brand-600 text-white shadow-sm" : "text-slate-600 hover:bg-slate-50"
+          }`}
+        >
+          <ArrowUpRight className="w-4 h-4 shrink-0" />
+          <span className="truncate">Do&apos;kon bergan ({active.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setTab("TAKEN");
+            loadSuppliers();
+          }}
+          className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition ${
+            tab === "TAKEN" ? "bg-slate-900 text-white shadow-sm" : "text-slate-600 hover:bg-slate-50"
+          }`}
+        >
+          <ArrowDownLeft className="w-4 h-4 shrink-0" />
+          <span className="truncate">Do&apos;kon olgan ({supGroups.DEBT.length})</span>
+        </button>
       </div>
 
-      {filter === "PAID" && (
-        <div className="flex items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-2xl p-3 text-xs text-emerald-900">
-          <span>Barcha yopilgan qarzdorlar serverda abadiy saqlanadi.</span>
-          <Btn small tone="green" disabled={loadingArchive} onClick={loadFullPaidArchive}>
-            <CloudDownload className="w-3.5 h-3.5" /> {loadingArchive ? "Yuklanmoqda..." : "To'liq arxiv"}
-          </Btn>
-        </div>
-      )}
+      <SearchBox
+        value={query}
+        onChange={setQuery}
+        placeholder={tab === "GIVEN" ? "Mijoz ismi, telefon yoki manzil..." : "Ta'minotchi nomi, firma yoki telefon..."}
+      />
+
+      {tab === "TAKEN" ? (
+        <>
+          <div className="flex gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 lg:mx-0 lg:px-0">
+            {([["DEBT", "Qarzimiz bor"], ["ALL", "Barcha ta'minotchilar"], ["PAID", "Qarzsiz"]] as Array<[SupFilter, string]>).map(([id, label]) => (
+              <Chip key={id} active={supFilter === id} onClick={() => setSupFilter(id)}>
+                {label} · {supGroups[id].length}
+              </Chip>
+            ))}
+          </div>
+          {foundSuppliers.length === 0 ? (
+            <Empty>Ta&apos;minotchilarga qarz topilmadi</Empty>
+          ) : (
+            <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden">
+              <div className="overflow-x-auto thin-scroll">
+                <table className="w-full text-left border-collapse min-w-[600px]">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      <th className="py-3 pl-4 pr-2 w-10">#</th>
+                      <th className="py-3 px-3">Ta&apos;minotchi / Baza</th>
+                      <th className="py-3 px-3">Telefon</th>
+                      <th className="py-3 px-3 text-right">Bizning qarzimiz</th>
+                      <th className="py-3 pl-3 pr-4 text-right">Amal</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {foundSuppliers.map((s, idx) => {
+                      const bal = Number(s.balance || 0);
+                      return (
+                        <tr
+                          key={s.id}
+                          onClick={() => setOpenSup(s)}
+                          className="hover:bg-brand-50/40 cursor-pointer transition"
+                        >
+                          <td className="py-3 pl-4 pr-2 text-xs font-semibold text-slate-400 tabular-nums">{idx + 1}</td>
+                          <td className="py-3 px-3">
+                            <div className="flex items-center gap-2.5">
+                              <span className="w-9 h-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+                                <Truck className="w-4 h-4" />
+                              </span>
+                              <div className="min-w-0">
+                                <div className="font-bold text-slate-900 truncate">{s.name}</div>
+                                {s.company && (
+                                  <div className="text-xs text-slate-500 flex items-center gap-1 truncate">
+                                    <Building2 className="w-3 h-3 shrink-0" /> {s.company}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-xs text-slate-600 tabular-nums whitespace-nowrap">{s.phone || "—"}</td>
+                          <td className="py-3 px-3 text-right font-extrabold tabular-nums whitespace-nowrap">
+                            <span className={bal > 0 ? "text-rose-700" : "text-emerald-700"}>{formatUZS(bal)}</span>
+                          </td>
+                          <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
+                            <span
+                              className={`inline-block px-3 py-1 rounded-full text-xs font-bold ${
+                                bal > 0 ? "bg-rose-100 text-rose-800" : "bg-emerald-100 text-emerald-800"
+                              }`}
+                            >
+                              {bal > 0 ? "To'lash / Tarix" : "Yopilgan"}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+          {openSup && (
+            <SupplierDebtSheet
+              supplier={openSup}
+              onClose={() => setOpenSup(null)}
+              onDone={() => {
+                setOpenSup(null);
+                loadSuppliers();
+                onDataChanged();
+              }}
+            />
+          )}
+        </>
+      ) : (
+        <>
+          <div className="flex gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 lg:mx-0 lg:px-0">
+            {([["ALL", "Faol"], ["OVERDUE", "Muddati o'tgan"], ["TODAY", "Bugun"], ["PAID", "Yopilgan"]] as Array<[Filter, string]>).map(([id, label]) => (
+              <Chip key={id} active={filter === id} onClick={() => setFilter(id)}>
+                {label} · {groups[id].length}
+              </Chip>
+            ))}
+          </div>
+
+          {filter === "PAID" && (
+            <div className="flex items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-2xl p-3 text-xs text-emerald-900">
+              <span>Barcha yopilgan qarzdorlar serverda abadiy saqlanadi.</span>
+              <Btn small tone="green" disabled={loadingArchive} onClick={loadFullPaidArchive}>
+                <CloudDownload className="w-3.5 h-3.5" /> {loadingArchive ? "Yuklanmoqda..." : "To'liq arxiv"}
+              </Btn>
+            </div>
+          )}
 
       {shown.length === 0 ? (
         <Empty>Bu yerda nasiya yo&apos;q</Empty>
@@ -191,7 +367,116 @@ export default function NasiyaScreen({ onDataChanged, refreshTick }: Props) {
       )}
       {more}
       {selected && <DebtSheet debt={selected} onClose={() => setOpenUuid(null)} onDataChanged={onDataChanged} />}
+        </>
+      )}
     </div>
+  );
+}
+
+function SupplierDebtSheet({ supplier, onClose, onDone }: { supplier: SupplierRow; onClose: () => void; onDone: () => void }) {
+  const [history, setHistory] = useState<SupplierHistory | null>(null);
+  const [pay, setPay] = useState("");
+  const [method, setMethod] = useState<"CASH" | "CARD">("CASH");
+  const [note, setNote] = useState("");
+  const { busy, run } = useBusy();
+  const bal = Number(history?.supplier.balance ?? supplier.balance ?? 0);
+  const amount = round2(parseNum(pay));
+
+  useEffect(() => {
+    api<SupplierHistory>(`/inventory/suppliers/${supplier.id}/history/`)
+      .then(setHistory)
+      .catch(() => undefined);
+  }, [supplier.id]);
+
+  const submitPay = () =>
+    run(async () => {
+      if (amount <= 0) throw new Error("To'lov summasini kiriting");
+      await api(`/inventory/suppliers/${supplier.id}/pay/`, "POST", {
+        amount,
+        payment_method: method,
+        note: note.trim() || "Ta'minotchi qarziga to'lov",
+      });
+      toast(`${formatUZS(amount)} ta'minotchiga to'landi`);
+      onDone();
+    });
+
+  return (
+    <Sheet title={`${supplier.name} (Do'kon qarzi)`} onClose={onClose}>
+      {supplier.phone && (
+        <a href={`tel:${supplier.phone}`} className="w-full py-3 rounded-2xl bg-brand-50 text-brand-800 text-sm font-semibold flex items-center justify-center gap-2">
+          <Phone className="w-4 h-4" /> Qo&apos;ng&apos;iroq: {supplier.phone}
+        </a>
+      )}
+      <div className="rounded-2xl bg-slate-50 p-4 flex items-center justify-between">
+        <div>
+          <div className="text-xs text-slate-500">Ta&apos;minotchiga qolgan qarzimiz</div>
+          {supplier.company && <div className="text-xs font-semibold text-slate-600 mt-0.5">{supplier.company}</div>}
+        </div>
+        <div className={`text-xl font-extrabold tabular-nums ${bal > 0 ? "text-rose-700" : "text-emerald-700"}`}>{formatUZS(bal)}</div>
+      </div>
+
+      {bal > 0 && (
+        <div className="space-y-2.5 p-3.5 rounded-2xl border border-slate-200 bg-white">
+          <Field label="To'lov summasi (kassadan chiqadi)">
+            <NumInput value={pay} onChange={(e) => setPay(e.target.value)} placeholder="0" className="!text-lg !font-bold" />
+          </Field>
+          <div className="flex flex-wrap gap-2">
+            <Chip active={amount === bal} onClick={() => setPay(String(bal))}>
+              To&apos;liq yopish
+            </Chip>
+            <Chip active={amount === round2(bal / 2)} onClick={() => setPay(String(round2(bal / 2)))}>
+              Yarmi
+            </Chip>
+          </div>
+          <div className="flex gap-2">
+            <Chip active={method === "CASH"} onClick={() => setMethod("CASH")}>
+              Naqd kassadan
+            </Chip>
+            <Chip active={method === "CARD"} onClick={() => setMethod("CARD")}>
+              Karta hisobidan
+            </Chip>
+          </div>
+          <input
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Izoh (ixtiyoriy)"
+            className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+          />
+          <Btn disabled={busy || amount <= 0} onClick={submitPay}>
+            {busy ? "Saqlanmoqda..." : "Qarz to'lash"}
+          </Btn>
+        </div>
+      )}
+
+      {(history?.stock_ins ?? []).length > 0 && (
+        <section className="space-y-2">
+          <h4 className="text-sm font-bold">Oxirgi kirimlar (tovar olish)</h4>
+          {history!.stock_ins.slice(0, 10).map((st) => (
+            <div key={st.id} className="p-2.5 rounded-xl bg-slate-50 text-xs flex justify-between gap-2">
+              <div>
+                <div className="font-semibold text-slate-800">{localDateTime(st.occurred_at)}</div>
+                <div className="text-slate-500">To&apos;langan: {formatUZS(st.paid_amount)} · Qarz: {formatUZS(st.debt_amount)}</div>
+              </div>
+              <b className="text-slate-900 tabular-nums shrink-0">{formatUZS(st.total_cost)}</b>
+            </div>
+          ))}
+        </section>
+      )}
+
+      {(history?.payments ?? []).length > 0 && (
+        <section className="space-y-2">
+          <h4 className="text-sm font-bold">Qilingan to&apos;lovlar tarixi</h4>
+          {history!.payments.slice(0, 10).map((p) => (
+            <div key={p.id} className="flex justify-between text-xs">
+              <span className="text-slate-500">
+                {localDateTime(p.paid_at)} · {p.payment_method === "CARD" ? "Karta" : "Naqd"}
+              </span>
+              <b className="text-emerald-700">-{formatUZS(p.amount)}</b>
+            </div>
+          ))}
+        </section>
+      )}
+    </Sheet>
   );
 }
 

@@ -47,10 +47,17 @@ jobs:
           npx cap add android
           npx capacitor-assets generate --android
           npx cap sync android
+          cp -f android-native/uz/mebelpos/mobile/MainActivity.java android/app/src/main/java/uz/mebelpos/mobile/MainActivity.java
+          cp -f android-native/uz/mebelpos/mobile/PosPrinterPlugin.java android/app/src/main/java/uz/mebelpos/mobile/PosPrinterPlugin.java
           sed -i "s/versionCode .*/versionCode $VERSION_CODE/; s/versionName .*/versionName \"1.0.$VERSION_CODE\"/" android/app/build.gradle
           manifest=android/app/src/main/AndroidManifest.xml
-          sed -i 's#</manifest>#    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n</manifest>#; s#<application#<application android:usesCleartextTraffic="true"#' "$manifest"
+          sed -i 's#</manifest>#    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />\n    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />\n    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />\n    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />\n</manifest>#; s#<application#<application android:usesCleartextTraffic="true"#' "$manifest"
           grep -q "permission.CAMERA" "$manifest"
+          # Ikkalasi bo'lmasa Capacitor mikrofonni rad etadi (AI ovozli savdo)
+          grep -q "permission.RECORD_AUDIO" "$manifest"
+          grep -q "permission.MODIFY_AUDIO_SETTINGS" "$manifest"
+          grep -q "permission.BLUETOOTH_CONNECT" "$manifest"
+          grep -q "PosPrinterPlugin" android/app/src/main/java/uz/mebelpos/mobile/MainActivity.java
           grep -q "usesCleartextTraffic" "$manifest"
           cd android
           chmod +x gradlew

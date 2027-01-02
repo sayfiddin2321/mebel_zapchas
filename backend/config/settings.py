@@ -59,6 +59,8 @@ INSTALLED_APPS = [
     "apps.sync",
     "apps.reports",
     "apps.audit",
+    "apps.ai_assistant",
+    "apps.telegram_bot",
 ]
 
 MIDDLEWARE = [
@@ -191,6 +193,22 @@ PLAYMOBILE_ORIGINATOR = os.getenv("PLAYMOBILE_ORIGINATOR", "3700")
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "http://127.0.0.1:8000")
 # True: nasiya SMSi darhol yuboriladi (dev). Productionda False - sms-worker yuboradi.
 SMS_INLINE_DISPATCH = env_bool("SMS_INLINE_DISPATCH", True)
+
+# AI Yordamchi (Google Gemini Interactions API - google-genai >= 3.8)
+GEMINI_API_KEY = "" if "test" in sys.argv else os.getenv("GEMINI_API_KEY", "")
+GEMINI_API_KEYS = [] if "test" in sys.argv else [
+    k.strip() for k in (os.getenv("GEMINI_API_KEYS", "") or GEMINI_API_KEY).split(",") if k.strip()
+]
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-helium")
+GEMINI_FAST_MODEL = os.getenv("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite")
+# Bo'sh bo'lsa ovoz uchun ham tezkor model ishlatiladi
+GEMINI_AUDIO_MODEL = os.getenv("GEMINI_AUDIO_MODEL", "")
+
+# Bazalarda yo'q shtrix-kodni Google qidiruvi orqali topish. Google'da pullik tarif kerak, shuning uchun o'zi yoqiladi
+AI_WEB_SEARCH = os.getenv("AI_WEB_SEARCH", "False").lower() in ("1", "true", "yes")
+
+# Xarajat chegarasi: bitta do'konning bir kundagi AI so'rovlari
+AI_DAILY_LIMIT_PER_SHOP = int(os.getenv("AI_DAILY_LIMIT_PER_SHOP", "300"))
 
 # Obuna tugagandan keyin yozish bloklanguncha beriladigan qo'shimcha kunlar
 SUBSCRIPTION_GRACE_DAYS = int(os.getenv("SUBSCRIPTION_GRACE_DAYS", "3"))

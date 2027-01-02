@@ -1,17 +1,26 @@
-from django.db.models import F
+import requests
+from django.db.models import Count, F, Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
-from rest_framework import status
+from django.utils.decorators import method_decorator
+from django.views.decorators.gzip import gzip_page
+from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.pagination import PageNumberPagination
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
+from rest_framework.views import APIView
 from apps.audit.models import log_audit
 from apps.common.exceptions import BusinessError
 from apps.common.mixins import TenantModelViewSet
-from apps.common.permissions import make_employee_permission, user_can
+from apps.common.permissions import IsActiveShopMember, IsSuperAdmin, make_employee_permission, user_can
+from apps.inventory import soliq
+from apps.inventory.catalog import bulk_add, catalog_changes, find_shop_product
 from apps.inventory.importer import build_template, import_products
 from apps.inventory.models import (
     Category,
+    GlobalCatalogProduct,
     InventoryCount,
     PriceHistory,
     Product,
@@ -23,6 +32,7 @@ from apps.inventory.models import (
 )
 from apps.inventory.serializers import (
     CategorySerializer,
+    GlobalCatalogProductSerializer,
     InventoryCountSerializer,
     PriceHistorySerializer,
     ProductSerializer,
@@ -50,6 +60,41 @@ class UnitViewSet(TenantModelViewSet):
     serializer_class = UnitSerializer
     permission_classes = [make_employee_permission("can_manage_products")]
     search_fields = ["name", "short_name"]
+
+    def create(self, request, *args, **kwargs):
+        # Agar bu short_name oldin o'chirilgan (is_deleted=True) bo'lsa, yangi xato bermasdan tiklab beramiz!
+        shop = request.user.shop
+        short_name = str(request.data.get("short_name") or "").strip()
+        if shop and short_name:
+            deleted_unit = Unit.objects.filter(shop=shop, short_name__iexact=short_name, is_deleted=True).first()
+            if deleted_unit:
+                new_name = str(request.data.get("name") or "").strip()
+                if new_name:
+                    deleted_unit.name = new_name[:50]
+                deleted_unit.is_deleted = False
+                deleted_unit.save(update_fields=["name", "is_deleted", "sync_version", "updated_at"])
+                return Response(self.get_serializer(deleted_unit).data, status=status.HTTP_201_CREATED)
+        return super().create(request, *args, **kwargs)
+
+    def perform_destroy(self, instance):
+        # Xavfsiz o'chirish (soft-delete): eski mahsulotlar, savdolar va cheklardagi nomlar 100% saqlanib qoladi!
+        if Unit.objects.filter(shop=instance.shop, is_deleted=False).count() <= 1:
+            raise BusinessError("Do'konda kamida bitta o'lchov birligi qolishi shart.")
+        instance.is_deleted = True
+        instance.is_default = False
+        instance.save(update_fields=["is_deleted", "is_default", "sync_version", "updated_at"])
+
+    @action(detail=False, methods=["get"], url_path="deleted")
+    def deleted_units(self, request):
+        qs = Unit.objects.filter(shop=request.user.shop, is_deleted=True).order_by("-updated_at")
+        return Response(UnitSerializer(qs, many=True).data)
+
+    @action(detail=True, methods=["post"], url_path="restore")
+    def restore(self, request, pk=None):
+        unit = get_object_or_404(Unit, pk=pk, shop=request.user.shop, is_deleted=True)
+        unit.is_deleted = False
+        unit.save(update_fields=["is_deleted", "sync_version", "updated_at"])
+        return Response(UnitSerializer(unit).data)
 
 
 class SupplierViewSet(TenantModelViewSet):
@@ -116,7 +161,7 @@ class ProductViewSet(TenantModelViewSet):
     @action(detail=False, methods=["get"], url_path="by-barcode")
     def by_barcode(self, request):
         code = (request.query_params.get("code") or "").strip()
-        product = self.get_queryset().filter(barcode=code).first()
+        product = find_shop_product(request.user.shop, code)
         if not product:
             return Response({"detail": "Shtrix-kod bo'yicha mahsulot topilmadi."}, status=status.HTTP_404_NOT_FOUND)
         return Response(ProductSerializer(product, context={"request": request}).data)
@@ -211,3 +256,153 @@ class InventoryCountViewSet(TenantModelViewSet):
     queryset = InventoryCount.objects.select_related("product", "counted_by")
     serializer_class = InventoryCountSerializer
     permission_classes = [make_employee_permission("can_manage_products")]
+
+
+class BarcodeLookupView(APIView):
+    """3-qavatli shtrix-kod qidiruvi: Do'kon -> Umumiy SavdoPOS katalogi -> OpenFoodFacts."""
+
+    permission_classes = [IsActiveShopMember]
+
+    def get(self, request):
+        if not request.user.shop:
+            return Response({"detail": "Do'kon topilmadi."}, status=400)
+        code = request.query_params.get("code", "")
+        from apps.inventory.catalog import lookup_barcode
+
+        return Response(lookup_barcode(request.user.shop, code))
+
+
+class CatalogSyncView(APIView):
+    """Umumiy bazaning oxirgi so'rovdan keyingi o'zgarishlari (internetsiz ishlash uchun telefonga)."""
+
+    permission_classes = [IsActiveShopMember]
+
+    @method_decorator(gzip_page)  # 2000 ta tovar: 300 KB o'rniga 60 KB atrofida
+    def dispatch(self, request, *args, **kwargs):
+        return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request):
+        shop = request.user.shop
+        return Response(catalog_changes(request.query_params.get("cursor", ""), shop.shop_type if shop else ""))
+
+
+class UploadProductImageView(APIView):
+    """Mahsulot rasmini yuklash (kamera / galereya)."""
+
+    permission_classes = [make_employee_permission("can_manage_products")]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        img = request.FILES.get("image")
+        if not img:
+            return Response({"detail": "Rasm faylini yuklang."}, status=400)
+        if img.size > 6 * 1024 * 1024:
+            return Response({"detail": "Rasm hajmi 6 MB dan oshmasligi kerak."}, status=400)
+        from apps.inventory.catalog import save_uploaded_product_image
+
+        return Response({"image_url": save_uploaded_product_image(img, request)})
+
+
+class ScalePluExportView(APIView):
+    """Elektron tarozilar (Rongta / Shtrix-M / Massa-K) uchun PLU CSV faylini yuklab olish."""
+
+    permission_classes = [IsActiveShopMember]
+
+    def get(self, request):
+        if not request.user.shop:
+            return Response({"detail": "Do'kon topilmadi."}, status=400)
+        from apps.inventory.catalog import build_scale_plu_csv
+
+        data = build_scale_plu_csv(request.user.shop)
+        resp = HttpResponse(data, content_type="text/csv; charset=utf-8")
+        resp["Content-Disposition"] = 'attachment; filename="savdopos_tarozi_plu.csv"'
+        return resp
+
+
+class CatalogPagination(PageNumberPagination):
+    page_size = 50
+    page_size_query_param = "page_size"
+    max_page_size = 200
+
+
+class GlobalCatalogAdminViewSet(viewsets.ModelViewSet):
+    """Super Admin uchun umumiy shtrix-kod va mahsulot rasmlari katalogini boshqarish."""
+
+    queryset = GlobalCatalogProduct.objects.all()
+    serializer_class = GlobalCatalogProductSerializer
+    permission_classes = [IsSuperAdmin]
+    pagination_class = CatalogPagination
+
+    def get_queryset(self):
+        qs = GlobalCatalogProduct.objects.all()
+        q = (self.request.query_params.get("search") or "").strip()
+        if q:
+            qs = qs.filter(Q(barcode__icontains=q) | Q(name__icontains=q) | Q(category_name__icontains=q))
+        src = (self.request.query_params.get("source") or "").strip()
+        if src:
+            qs = qs.filter(source=src)
+        sector = (self.request.query_params.get("sector") or "").strip()
+        if sector:
+            qs = qs.filter(sector=sector)
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(source="ADMIN")
+
+    def perform_update(self, serializer):
+        # Admin tuzatgan nomni endi do'konlar o'zgartira olmaydi
+        serializer.save(source="ADMIN")
+
+    @action(detail=False, methods=["post"], url_path="import-soliq")
+    def import_soliq(self, request):
+        """Soliq tasnifidan nom bo'yicha (masalan "pepsi") haqiqiy shtrix-kodlarni qo'shadi."""
+        text = str(request.data.get("text") or "").strip()
+        if len(text) < 2:
+            raise BusinessError("Brend yoki tovar nomini yozing. Masalan: pepsi")
+        try:
+            items = soliq.search_by_text(text[:80])
+        except (requests.RequestException, ValueError):
+            raise BusinessError("Soliq tasnifi hozir javob bermadi. Birozdan keyin qayta urining.")
+        created = bulk_add(items, "SOLIQ")
+        return Response({"found": len(items), "created": created, "total": GlobalCatalogProduct.objects.count()})
+
+    @action(detail=False, methods=["get"])
+    def stats(self, request):
+        counts = dict(GlobalCatalogProduct.objects.values_list("source").annotate(c=Count("id")))
+        return Response({
+            "total": GlobalCatalogProduct.objects.count(),
+            "by_source": {
+                "SOLIQ": counts.get("SOLIQ", 0),
+                "SHOP": counts.get("SHOP", 0),
+                "OPENFOODFACTS": counts.get("OPENFOODFACTS", 0),
+                "AI": counts.get("AI", 0),
+                "ADMIN": counts.get("ADMIN", 0),
+            },
+        })
+
+    @action(detail=False, methods=["post"], url_path="import-excel", parser_classes=[MultiPartParser, FormParser])
+    def import_excel(self, request):
+        f = request.FILES.get("file")
+        if not f:
+            return Response({"detail": "Excel (.xlsx) yoki CSV faylini yuklang."}, status=400)
+        from apps.inventory.catalog import import_global_catalog_excel
+
+        return Response(import_global_catalog_excel(f))
+
+    @action(detail=False, methods=["get"], url_path="template-excel")
+    def template_excel(self, request):
+        from apps.inventory.catalog import build_global_catalog_template_xlsx
+
+        data = build_global_catalog_template_xlsx()
+        resp = HttpResponse(
+            data,
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        resp["Content-Disposition"] = 'attachment; filename="savdopos_shtrix_kod_shablon.xlsx"'
+        return resp
+
+    @action(detail=False, methods=["post"], url_path="seed-uzbekistan")
+    def seed_uzbekistan(self, request):
+        from apps.inventory.catalog import seed_uzbekistan_catalog
+
+        return Response(seed_uzbekistan_catalog())

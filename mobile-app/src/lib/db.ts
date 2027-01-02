@@ -48,6 +48,12 @@ export interface LocalProduct {
   stock_qty: number;
   min_stock: number;
   warehouse_location: string;
+  /** Qo'shimcha shtrix-kodlar: ",kod1,kod2," */
+  extra_barcodes?: string;
+  expiry_date?: string | null;
+  is_quick_item?: boolean;
+  attributes_note?: string;
+  image_url?: string;
   conversions: LocalProductConversion[];
   updated_at: string;
 }
@@ -200,6 +206,16 @@ export interface SyncQueueOp {
   debt_delta?: Record<string, number>;
 }
 
+/** Hamma do'konlar uchun umumiy shtrix-kod bazasi (narx va qoldiqsiz). */
+export interface CatalogItem {
+  barcode: string;
+  name: string;
+  category_name: string;
+  unit_short: string;
+  image_url: string;
+  source: string;
+}
+
 class MebelPOSDatabase extends Dexie {
   units!: Table<LocalUnit, string>;
   categories!: Table<LocalCategory, string>;
@@ -213,6 +229,7 @@ class MebelPOSDatabase extends Dexie {
   shifts!: Table<LocalShift, string>;
   quotes!: Table<LocalQuote, string>;
   sync_queue!: Table<SyncQueueOp, number>;
+  catalog!: Table<CatalogItem, string>;
 
   constructor() {
     super("mebelpos_offline_v1");
@@ -249,6 +266,10 @@ class MebelPOSDatabase extends Dexie {
       .stores({
         quotes: "client_uuid, id, status, valid_until, created_at",
       })
+      .upgrade(() => localStorage.removeItem("mebelpos_sync_version"));
+    // Umumiy shtrix-kod bazasi, yaroqlilik muddati va qo'shimcha kodlar: mahsulotlar bir marta qayta yuklanadi
+    this.version(5)
+      .stores({ catalog: "barcode" })
       .upgrade(() => localStorage.removeItem("mebelpos_sync_version"));
   }
 }

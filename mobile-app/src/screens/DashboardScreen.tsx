@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Banknote, BarChart3, CalendarClock, ChevronRight, CreditCard, FileText, HandCoins, PackagePlus, Plus, ShoppingCart, Users, Wallet } from "lucide-react";
+import { AlertTriangle, Banknote, BarChart3, CalendarClock, ChevronRight, Clock, CreditCard, FileText, HandCoins, PackagePlus, Plus, ShoppingCart, Sparkles, Users, Wallet } from "lucide-react";
+import { api } from "../lib/api";
 import { db, type LocalSale } from "../lib/db";
 import { can, getShopMeta, type AuthUser } from "../lib/sync";
 import { addDays, formatUZS, localDate, localTime } from "../lib/util";
 import { useGsapStagger } from "../lib/motion";
-import { Avatar, Btn, cardCls, Empty } from "../components/ui";
+import { Avatar, Btn, cardCls, Empty, useBusy } from "../components/ui";
 import { PAYMENT_LABELS } from "./SalesScreen";
 import type { Page } from "../App";
 
@@ -19,9 +20,11 @@ const WEEKDAYS = ["Ya", "Du", "Se", "Ch", "Pa", "Ju", "Sh"];
 const net = (s: LocalSale) => s.total_amount - s.discount_amount - s.returned_amount;
 
 export default function DashboardScreen({ user, onOpen, onTabChange, refreshTick }: Props) {
-  const [data, setData] = useState({ today: 0, count: 0, cash: 0, card: 0, credit: 0, activeDebt: 0, dueDebts: 0, lowStock: 0 });
+  const [data, setData] = useState({ today: 0, count: 0, cash: 0, card: 0, credit: 0, activeDebt: 0, dueDebts: 0, lowStock: 0, expiring: 0 });
   const [week, setWeek] = useState<Array<{ date: string; total: number }>>([]);
   const [recent, setRecent] = useState<LocalSale[]>([]);
+  const [aiInsights, setAiInsights] = useState<{ bullets: string[]; engine: string } | null>(null);
+  const { busy: aiBusy, run: runAi } = useBusy();
   const ref = useGsapStagger([]);
 
   useEffect(() => {
@@ -52,13 +55,21 @@ export default function DashboardScreen({ user, onOpen, onTabChange, refreshTick
         activeDebt: open.reduce((a, d) => a + d.remaining_amount, 0),
         dueDebts: open.filter((d) => d.due_date <= today).length,
         lowStock: products.filter((p) => p.stock_qty <= p.min_stock).length,
+        expiring: products.filter((p) => p.expiry_date && p.expiry_date <= addDays(7) && p.stock_qty > 0).length,
       });
     })();
   }, [refreshTick]);
 
   const max = Math.max(1, ...week.map((d) => d.total));
   const seesDebts = can(user, "can_manage_nasiya");
-  const usdRate = Number(getShopMeta()?.usd_rate || 0);
+  const meta = getShopMeta();
+  const usdRate = Number(meta?.usd_rate || 0);
+  const aiEnabled = meta?.ai_enabled !== false;
+  const loadAiInsights = () =>
+    runAi(async () => {
+      const res = await api<{ bullets: string[]; engine: string }>("/ai/insights/");
+      setAiInsights(res);
+    });
   const actions = [
     { label: "Smeta / Bron", icon: FileText, tone: "bg-indigo-100 text-indigo-800", run: () => onOpen("quotes"), show: can(user, "can_sell") },
     { label: "Kirim", icon: PackagePlus, tone: "bg-sky-100 text-sky-800", run: () => onTabChange("inventory"), show: can(user, "can_stock_in") },
@@ -91,7 +102,7 @@ export default function DashboardScreen({ user, onOpen, onTabChange, refreshTick
           <div className="flex justify-between items-center text-xs text-brand-100 gap-2">
             <span>{user.role === "EMPLOYEE" && !can(user, "can_view_reports") ? "Mening bugungi savdom" : "Bugungi savdo"}</span>
             <span className="flex items-center gap-2">
-              {usdRate > 0 && (
+              {usdRate > 0 && meta?.shop_type !== "MARKET" && (
                 <button
                   type="button"
                   onClick={() => user.role === "SHOP_OWNER" && onOpen("settings")}
@@ -136,8 +147,38 @@ export default function DashboardScreen({ user, onOpen, onTabChange, refreshTick
         )}
 
         {seesDebts && data.dueDebts > 0 && alert(CalendarClock, "bg-rose-50 text-rose-900", `${data.dueDebts} ta nasiya muddati keldi`, "Bugun yoki undan oldin qaytarilishi kerak edi", () => onTabChange("nasiya"))}
+        {data.expiring > 0 && alert(Clock, "bg-orange-50 text-orange-950", `${data.expiring} ta tovar muddati yaqin`, "7 kun ichida yaroqlilik muddati tugaydi", () => onTabChange("inventory"))}
         {data.lowStock > 0 && alert(AlertTriangle, "bg-amber-50 text-amber-900", `${data.lowStock} xil tovar tugayapti`, "Minimal qoldiqqa tushgan", () => onTabChange("inventory"))}
         {seesDebts && data.activeDebt > 0 && alert(Wallet, "bg-white shadow-sm text-slate-900", formatUZS(data.activeDebt), "Mijozlardagi jami nasiya", () => onTabChange("nasiya"))}
+
+        {aiEnabled && (
+          <section className={`gsap-item ${cardCls} border border-brand-200/80 bg-gradient-to-br from-white to-brand-50/40 space-y-2.5`}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-xl bg-brand-600 text-white flex items-center justify-center">
+                  <Sparkles className="w-4 h-4" />
+                </span>
+                <div>
+                  <div className="text-sm font-bold text-slate-900">AI Biznes Maslahatchi</div>
+                  <div className="text-[11px] text-slate-500">Bugungi aniq tahlil va tavsiyalar</div>
+                </div>
+              </div>
+              <Btn small disabled={aiBusy} onClick={loadAiInsights}>
+                {aiBusy ? "Tahlil..." : aiInsights ? "Yangilash" : "Tahlil olish"}
+              </Btn>
+            </div>
+            {aiInsights && (
+              <ul className="space-y-1.5 pt-1 text-xs text-slate-700 leading-relaxed">
+                {aiInsights.bullets.map((b, i) => (
+                  <li key={i} className="flex items-start gap-2 bg-white/90 rounded-xl px-3 py-2 border border-slate-100">
+                    <span className="w-1.5 h-1.5 rounded-full bg-brand-600 mt-1.5 shrink-0" />
+                    <span>{b}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
 
         <section className={`gsap-item ${cardCls}`}>
           <h2 className="text-sm font-bold mb-4">Oxirgi 7 kun</h2>

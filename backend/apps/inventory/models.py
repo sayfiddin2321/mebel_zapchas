@@ -75,6 +75,11 @@ class Product(TenantModel):
     stock_qty = models.DecimalField(max_digits=14, decimal_places=3, default=0)
     min_stock = models.DecimalField(max_digits=14, decimal_places=3, default=5)
     warehouse_location = models.CharField(max_length=64, blank=True, default="", help_text="Masalan: A-01, B-03, 2-qator")
+    extra_barcodes = models.CharField(max_length=500, blank=True, default="", help_text="Qo'shimcha shtrix-kodlar: ,kod1,kod2,")
+    expiry_date = models.DateField(null=True, blank=True, db_index=True, help_text="Yaroqlilik muddati (oziq-ovqat uchun)")
+    is_quick_item = models.BooleanField(default=False, db_index=True, help_text="Kassada 1 bosishda chiqadigan tez tugma (Non, Sut, Paket...)")
+    attributes_note = models.CharField(max_length=120, blank=True, default="", help_text="O'lcham, rang yoki IMEI/seriya raqami")
+    image_url = models.CharField(max_length=500, blank=True, default="", help_text="Mahsulot rasmi havolasi")
     description = models.TextField(blank=True, default="")
 
     class Meta:
@@ -248,3 +253,65 @@ class InventoryCount(TenantModel):
 
     class Meta:
         ordering = ["-created_at"]
+
+
+class GlobalCatalogProduct(models.Model):
+    """
+    Barcha do'konlar uchun umumiy shtrix-kod va mahsulot rasmlari bazasi.
+    1-do'kon kiritgan (yoki OpenFoodFacts/AI topgan) shtrix-kod barcha keyingi do'konlarda
+    0.1 soniyada avtomatik nomi va rasmi bilan chiqib keladi!
+    """
+    # Ishonch tartibi: ADMIN va SOLIQ nomini do'konlar o'zgartira olmaydi
+    TRUSTED_SOURCES = ("ADMIN", "SOLIQ")
+    SOURCE_CHOICES = [
+        ("SOLIQ", "Soliq tasnifi (MXIK)"),
+        ("SHOP", "Do'kon kiritgan"),
+        ("OPENFOODFACTS", "OpenFoodFacts"),
+        ("AI", "Gemini AI"),
+        ("ADMIN", "Admin / Excel"),
+    ]
+    barcode = models.CharField(max_length=64, unique=True, db_index=True)
+    name = models.CharField(max_length=200)
+    category_name = models.CharField(max_length=120, blank=True, default="")
+    unit_short = models.CharField(max_length=20, default="dona")
+    image_url = models.CharField(max_length=500, blank=True, default="")
+    mxik_code = models.CharField(max_length=20, blank=True, default="", help_text="Soliq tasnifidagi MXIK kodi")
+    SECTOR_CHOICES = [
+        ("FOOD", "Oziq-ovqat"),
+        ("HOUSE", "Uy kimyosi, gigiyena"),
+        ("BUILD", "Qurilish, santexnika, mebel"),
+        ("TECH", "Texnika, elektrika, avto"),
+        ("WEAR", "Kiyim, to'qimachilik, o'yinchoq"),
+        ("MEDICINE", "Dori"),
+        ("", "Aniqlanmagan"),
+    ]
+    sector = models.CharField(max_length=12, choices=SECTOR_CHOICES, blank=True, default="", db_index=True)
+    source = models.CharField(max_length=24, choices=SOURCE_CHOICES, default="SHOP")
+    usage_count = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
+
+    class Meta:
+        ordering = ["-usage_count", "-updated_at"]
+
+    def __str__(self):
+        return f"{self.barcode} — {self.name}"
+
+
+class CatalogContribution(models.Model):
+    """
+    Qaysi do'kon shu kodni qanday nom bilan kiritgan. Umumiy nom ko'pchilik do'kon yozgan nomdan olinadi,
+    shuning uchun bitta do'konning xatosi hammaga tarqalib qolmaydi. Narx va qoldiq bu yerga yozilmaydi.
+    """
+
+    catalog_product = models.ForeignKey(GlobalCatalogProduct, on_delete=models.CASCADE, related_name="contributions")
+    shop = models.ForeignKey("shops.Shop", on_delete=models.CASCADE, related_name="catalog_contributions")
+    name = models.CharField(max_length=200)
+    category_name = models.CharField(max_length=120, blank=True, default="")
+    unit_short = models.CharField(max_length=20, default="dona")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["catalog_product", "shop"], name="one_contribution_per_shop")]
+        ordering = ["created_at"]

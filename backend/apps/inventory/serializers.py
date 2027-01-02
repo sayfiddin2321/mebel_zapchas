@@ -1,6 +1,8 @@
 from rest_framework import serializers
+from apps.inventory.barcodes import is_public_barcode, join_extra, normalize_barcode, split_extra
 from apps.inventory.models import (
     Category,
+    GlobalCatalogProduct,
     InventoryCount,
     PriceHistory,
     Product,
@@ -100,6 +102,11 @@ class ProductSerializer(serializers.ModelSerializer):
             "min_stock",
             "is_low_stock",
             "warehouse_location",
+            "extra_barcodes",
+            "expiry_date",
+            "is_quick_item",
+            "attributes_note",
+            "image_url",
             "description",
             "conversions",
             "sync_version",
@@ -123,15 +130,22 @@ class ProductSerializer(serializers.ModelSerializer):
         return request.user if request and request.user.is_authenticated else None
 
     def validate_barcode(self, value):
-        value = value.strip()
-        user = self._user()
-        if value and user and user.shop_id:
-            clash = Product.objects.filter(shop_id=user.shop_id, barcode=value, is_deleted=False)
-            if self.instance:
-                clash = clash.exclude(pk=self.instance.pk)
-            if clash.exists():
-                raise serializers.ValidationError("Bu shtrix-kod boshqa mahsulotga biriktirilgan.")
+        value = normalize_barcode(value)
+        self._check_clash([value])
         return value
+
+    def validate_extra_barcodes(self, value):
+        self._check_clash(split_extra(value))
+        return join_extra(value)
+
+    def _check_clash(self, codes):
+        from apps.inventory.catalog import find_shop_product
+
+        user = self._user()
+        for code in codes if user and user.shop_id else []:
+            clash = find_shop_product(user.shop, code)
+            if clash and clash.pk != getattr(self.instance, "pk", None):
+                raise serializers.ValidationError(f"{code} shtrix-kodi '{clash.name}' mahsulotiga biriktirilgan.")
 
     def create(self, validated_data):
         return create_product(user=self._user(), initial_stock=validated_data.pop("stock_qty", 0), **validated_data)
@@ -163,6 +177,9 @@ class ProductSerializer(serializers.ModelSerializer):
                     validated_data[k] = merged[k]
         updated = super().update(instance, validated_data)
         log_price_change(updated, old_cost, old_sell, user)
+        from apps.inventory.catalog import contribute_to_global_catalog
+
+        contribute_to_global_catalog(updated)
         return updated
 
 
@@ -288,3 +305,28 @@ class InventoryCountSerializer(serializers.ModelSerializer):
             actual_qty=validated_data["actual_qty"],
             note=validated_data.get("note", ""),
         )
+
+
+class GlobalCatalogProductSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = GlobalCatalogProduct
+        fields = [
+            "id",
+            "barcode",
+            "name",
+            "category_name",
+            "unit_short",
+            "image_url",
+            "mxik_code",
+            "source",
+            "usage_count",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["usage_count", "created_at", "updated_at"]
+
+    def validate_barcode(self, value):
+        code = normalize_barcode(value)
+        if not is_public_barcode(code):
+            raise serializers.ValidationError("Shtrix-kod raqami xato: qadoqdagi 8 yoki 13 xonali kodni to'liq yozing.")
+        return code

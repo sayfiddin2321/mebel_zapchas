@@ -263,6 +263,172 @@ export async function printTestReceipt(shopName: string, override?: Partial<Prin
   });
 }
 
+export interface ZReportPrintPayload {
+  shopName: string;
+  startDate: string;
+  endDate: string;
+  salesCount: number;
+  netSales: number;
+  salesCash: number;
+  salesCard: number;
+  nasiyaIssued: number;
+  nasiyaCollected: number;
+  returnsTotal: number;
+  expensesTotal: number;
+  salariesTotal: number;
+  stockInTotal: number;
+  stockInPaid: number;
+  stockInDebt: number;
+  supplierPaymentsTotal: number;
+  cashInTotal: number;
+  cashOutTotal: number;
+  netProfit: number;
+  cashboxCash: number;
+  cashboxCard: number;
+  cashboxTotal: number;
+  stockCost: number;
+  stockSell: number;
+  stockProductsCount: number;
+  customerDebt: number;
+  supplierDebt: number;
+}
+
+function fmtNum(v: number): string {
+  return Math.round(Number(v || 0)).toLocaleString("ru-RU");
+}
+
+export function buildZReportText(r: ZReportPrintPayload, paperWidth: PaperWidth): string {
+  const cols = paperWidth >= 80 ? 44 : 32;
+  const line = "-".repeat(cols);
+  const dbl = "=".repeat(cols);
+  const center = (s: string) => " ".repeat(Math.max(0, Math.floor((cols - s.length) / 2))) + s;
+  const kv = (k: string, v: string) => {
+    const gap = Math.max(1, cols - k.length - v.length);
+    return `${k}${" ".repeat(gap)}${v}`;
+  };
+  const now = new Date();
+  const dt = `${String(now.getDate()).padStart(2, "0")}.${String(now.getMonth() + 1).padStart(2, "0")}.${now.getFullYear()} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const periodLabel = r.startDate === r.endDate ? r.startDate : `${r.startDate} .. ${r.endDate}`;
+
+  return [
+    center((r.shopName || "SAVDOPOS").toUpperCase()),
+    center("Z-HISOBOT (KASSA VA OMBOR)"),
+    dbl,
+    kv("Davr:", periodLabel),
+    kv("Chop etildi:", dt),
+    line,
+    "1. SAVDO VA TUSHUM",
+    kv(`Savdolar (${r.salesCount} chek):`, fmtNum(r.netSales)),
+    kv("  Naqd savdo:", fmtNum(r.salesCash)),
+    kv("  Karta savdo:", fmtNum(r.salesCard)),
+    kv("  Nasiyaga berildi:", fmtNum(r.nasiyaIssued)),
+    kv("  Nasiyadan yig'ildi:", fmtNum(r.nasiyaCollected)),
+    kv("  Qaytarishlar:", fmtNum(r.returnsTotal)),
+    kv("SOF FOYDA:", fmtNum(r.netProfit)),
+    line,
+    "2. ISHLATILGAN PULLAR (CHIQIM)",
+    kv("Xarajatlar:", fmtNum(r.expensesTotal)),
+    kv("Oylik / Avans:", fmtNum(r.salariesTotal)),
+    kv("Kirim to'lovlari:", fmtNum(r.stockInPaid)),
+    kv("Ta'minotchiga to'lov:", fmtNum(r.supplierPaymentsTotal)),
+    kv("Jami kirim pul:", `+${fmtNum(r.cashInTotal)}`),
+    kv("Jami chiqim pul:", `-${fmtNum(r.cashOutTotal)}`),
+    line,
+    "3. KELGAN TOVARLAR (KIRIM)",
+    kv("Kelgan tovar jami:", fmtNum(r.stockInTotal)),
+    kv("  To'langan pul:", fmtNum(r.stockInPaid)),
+    kv("  Qarz bo'lib qoldi:", fmtNum(r.stockInDebt)),
+    line,
+    "4. KASSA VA OMBOR HOLATI",
+    kv("Kassada NAQD:", fmtNum(r.cashboxCash)),
+    kv("Kassada KARTA:", fmtNum(r.cashboxCard)),
+    kv("JAMI KASSA:", fmtNum(r.cashboxTotal)),
+    kv(`Ombor (${r.stockProductsCount} xil, kelish):`, fmtNum(r.stockCost)),
+    kv("Ombor (sotish narxi):", fmtNum(r.stockSell)),
+    line,
+    "5. QARZLAR BALANSI",
+    kv("Mijozlar qarzi:", fmtNum(r.customerDebt)),
+    kv("Bizning qarzimiz:", fmtNum(r.supplierDebt)),
+    dbl,
+    center("SavdoPOS - Aniq hisob!"),
+  ].join("\n");
+}
+
+export function buildZReportHtml(r: ZReportPrintPayload, paperWidth: PaperWidth): string {
+  const is58 = paperWidth <= 58;
+  const widthCss = paperWidth === 210 ? "180mm" : is58 ? "52mm" : "74mm";
+  const periodLabel = r.startDate === r.endDate ? r.startDate : `${r.startDate} — ${r.endDate}`;
+  const now = new Date();
+  const dt = `${String(now.getDate()).padStart(2, "0")}.${String(now.getMonth() + 1).padStart(2, "0")}.${now.getFullYear()} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const row = (k: string, v: string, bold = false) =>
+    `<div class="r${bold ? " b" : ""}"><span>${escapeHtml(k)}</span><span>${escapeHtml(v)}</span></div>`;
+
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+@page { size: ${paperWidth === 210 ? "A4 portrait" : `${paperWidth}mm auto`}; margin: 0; }
+* { box-sizing: border-box; color: #000 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { margin: 0; padding: 2mm 1.5mm; background: #fff; font-family: Arial, 'Segoe UI', sans-serif; }
+.wrap { width: ${widthCss}; margin: 0 auto; font-size: ${is58 ? "11px" : "12.5px"}; line-height: 1.35; font-weight: 700; }
+.c { text-align: center; }
+.title { font-size: ${is58 ? "14px" : "16px"}; font-weight: 900; letter-spacing: 0.3px; }
+.sub { font-size: ${is58 ? "11px" : "12px"}; font-weight: 800; margin-top: 2px; }
+.sec { font-size: ${is58 ? "11px" : "12px"}; font-weight: 900; margin-top: 6px; padding-bottom: 2px; border-bottom: 1.5px solid #000; }
+.hr { border-top: 1.5px dashed #000; margin: 5px 0; }
+.dbl { border-top: 2.5px solid #000; margin: 6px 0; }
+.r { display: flex; justify-content: space-between; gap: 6px; padding: 1.5px 0; }
+.r.b { font-weight: 900; font-size: ${is58 ? "12px" : "13.5px"}; padding-top: 3px; }
+</style></head><body><div class="wrap">
+  <div class="c title">${escapeHtml((r.shopName || "SAVDOPOS").toUpperCase())}</div>
+  <div class="c sub">Z-HISOBOT · ${escapeHtml(periodLabel)}</div>
+  <div class="c" style="font-size:10.5px;margin-top:2px;">Chop etildi: ${escapeHtml(dt)}</div>
+  <div class="dbl"></div>
+
+  <div class="sec">1. SAVDO VA FOYDA</div>
+  ${row(`Savdolar (${r.salesCount} chek)`, `${fmtNum(r.netSales)} so'm`, true)}
+  ${row("Naqd savdo", fmtNum(r.salesCash))}
+  ${row("Karta savdo", fmtNum(r.salesCard))}
+  ${row("Nasiyaga berildi", fmtNum(r.nasiyaIssued))}
+  ${row("Nasiyadan yig'ildi", fmtNum(r.nasiyaCollected))}
+  ${row("Qaytarishlar", fmtNum(r.returnsTotal))}
+  ${row("SOF FOYDA", `${fmtNum(r.netProfit)} so'm`, true)}
+
+  <div class="sec">2. ISHLATILGAN PULLAR</div>
+  ${row("Xarajatlar", fmtNum(r.expensesTotal))}
+  ${row("Ishchilar oylik/avans", fmtNum(r.salariesTotal))}
+  ${row("Kirim to'lovlari", fmtNum(r.stockInPaid))}
+  ${row("Ta'minotchiga to'lov", fmtNum(r.supplierPaymentsTotal))}
+  ${row("Jami kirdi / chiqdi", `+${fmtNum(r.cashInTotal)} / -${fmtNum(r.cashOutTotal)}`)}
+
+  <div class="sec">3. KELGAN TOVARLAR (KIRIM)</div>
+  ${row("Kelgan tovar summasi", fmtNum(r.stockInTotal), true)}
+  ${row("To'langan pul", fmtNum(r.stockInPaid))}
+  ${row("Qarz qolgan", fmtNum(r.stockInDebt))}
+
+  <div class="sec">4. KASSA VA OMBOR QOLDIG'I</div>
+  ${row("Kassa NAQD", fmtNum(r.cashboxCash))}
+  ${row("Kassa KARTA", fmtNum(r.cashboxCard))}
+  ${row("JAMI KASSA", `${fmtNum(r.cashboxTotal)} so'm`, true)}
+  ${row(`Ombor (${r.stockProductsCount} xil, kelish)`, `${fmtNum(r.stockCost)} so'm`)}
+  ${row("Ombor (sotish narxida)", `${fmtNum(r.stockSell)} so'm`)}
+
+  <div class="sec">5. QARZLAR</div>
+  ${row("Mijozlar qarzi (bergan)", `${fmtNum(r.customerDebt)} so'm`)}
+  ${row("Bizning qarz (olgan)", `${fmtNum(r.supplierDebt)} so'm`)}
+
+  <div class="dbl"></div>
+  <div class="c" style="font-size:10.5px;">SavdoPOS · Aniq kassa va ombor hisoboti</div>
+</div></body></html>`;
+}
+
+export async function printZReport(report: ZReportPrintPayload, override?: Partial<PrinterConfig>) {
+  const cfg = { ...getPrinterConfig(), ...override, copies: 1 as const };
+  return printDocument({
+    text: buildZReportText(report, cfg.paperWidth),
+    html: buildZReportHtml(report, cfg.paperWidth),
+    jobName: `Z-Hisobot ${report.startDate}`,
+    override: { ...override, copies: 1 },
+  });
+}
+
 export function buildTestReceiptText(shopName: string, paperWidth: PaperWidth): string {
   const cols = paperWidth >= 80 ? 44 : 32;
   const line = "-".repeat(cols);

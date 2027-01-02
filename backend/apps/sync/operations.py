@@ -10,6 +10,8 @@ from apps.common.permissions import user_can
 from apps.common.utils import MONEY, QTY, normalize_phone, parse_client_datetime, to_decimal
 from apps.hr.models import Attendance
 from apps.hr.views import calc_late_minutes, calc_worked_hours, is_late
+from apps.inventory.barcodes import join_extra, normalize_barcode, split_extra
+from apps.inventory.catalog import contribute_to_global_catalog, find_shop_product
 from apps.inventory.models import Category, Product, Supplier, Unit
 from apps.inventory.services import apply_usd_pricing, create_product, create_stock_in, log_price_change
 from apps.nasiya.models import Debt
@@ -131,20 +133,32 @@ def product_upsert(shop, user, op_uuid, p):
         fields["min_stock"] = to_decimal(p["min_stock"], "Minimal qoldiq", minimum=0, quant=QTY)
     if "warehouse_location" in p:
         fields["warehouse_location"] = str(p["warehouse_location"] or "")[:64]
+    if "expiry_date" in p:
+        raw_exp = str(p["expiry_date"] or "").strip()
+        fields["expiry_date"] = parse_date(raw_exp) if raw_exp else None
+    if "is_quick_item" in p:
+        fields["is_quick_item"] = bool(p["is_quick_item"])
+    if "attributes_note" in p:
+        fields["attributes_note"] = str(p["attributes_note"] or "")[:120]
+    if "image_url" in p:
+        fields["image_url"] = str(p["image_url"] or "").strip()[:500]
     if "category_id" in p or "category_uuid" in p:
         fields["category"] = resolve(Category, shop, p.get("category_id"), p.get("category_uuid"))
     if "name" in p or not product:
         fields["name"] = required(p, "name", "Mahsulot nomi")[:200]
     if "barcode" in p:
-        barcode = str(p["barcode"] or "").strip()[:64]
-        clash = barcode and Product.objects.filter(shop=shop, barcode=barcode, is_deleted=False).exclude(client_uuid=op_uuid).first()
-        if clash:
+        barcode = normalize_barcode(p["barcode"])
+        clash = find_shop_product(shop, barcode)
+        if clash and clash.client_uuid != op_uuid:
             log_audit(
                 shop=shop, user=user, action="UPDATE", entity_type="Product", entity_id=clash.id,
                 summary=f"DIQQAT! {barcode} shtrix-kodi '{clash.name}'da bor, yangi mahsulotga yozilmadi",
             )
             barcode = ""
         fields["barcode"] = barcode
+    if "extra_barcodes" in p:
+        owners = {code: find_shop_product(shop, code) for code in split_extra(p["extra_barcodes"])}
+        fields["extra_barcodes"] = join_extra([c for c, owner in owners.items() if not owner or owner.client_uuid == op_uuid])[:500]
 
     if product:
         # Qoldiq hech qachon to'g'ridan-to'g'ri yozilmaydi: uni StockMovement jurnali boshqaradi
@@ -155,6 +169,7 @@ def product_upsert(shop, user, op_uuid, p):
             product.is_deleted = bool(p["is_deleted"])
         product.save()
         log_price_change(product, old_cost, old_sell, user)
+        contribute_to_global_catalog(product)
         return product.id
 
     unit = resolve(Unit, shop, p.get("base_unit_id"), p.get("base_unit_uuid")) or Unit.objects.filter(
