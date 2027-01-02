@@ -958,7 +958,45 @@ function StockInSheet({
   const [method, setMethod] = useState<"CASH" | "CARD">("CASH");
   const [balance, setBalance] = useState<{ cash_balance: number; card_balance: number } | null>(null);
   const [note, setNote] = useState("");
+  const quickPhotoRef = useRef<HTMLInputElement | null>(null);
+  const aiEnabled = getShopMeta()?.ai_enabled !== false && navigator.onLine;
   const { busy, run } = useBusy();
+
+  const identifyQuickNewPhoto = (file: File | undefined) => {
+    if (!file || !quickNew) return;
+    run(async () => {
+      const fd = new FormData();
+      fd.append("image", file);
+      const res = await api<{ name: string; unit_short: string }>("/ai/identify-product/", "POST", fd);
+      if (!res.name) throw new Error("Qadoqdan nom o'qilmadi — yaqinroqdan oling yoki qo'lda yozing");
+      setQuickNew((cur) =>
+        cur
+          ? {
+              ...cur,
+              name: res.name,
+              unit: res.unit_short && units.some((u) => u.short_name === res.unit_short) ? res.unit_short : cur.unit,
+              source: "AI qadoqdan o'qidi",
+            }
+          : null
+      );
+      toast(`AI aniqladi: ${res.name}`);
+    });
+  };
+
+  const searchQuickNewWeb = () => {
+    if (!quickNew?.barcode) return;
+    run(async () => {
+      const res = await api<{ found: boolean; name?: string; source_title?: string }>("/ai/find-barcode/", "POST", {
+        code: quickNew.barcode,
+      });
+      if (!res.found || !res.name) {
+        toast("Internetda ham topilmadi — qadoqni rasmga oling yoki nomini yozing", true);
+        return;
+      }
+      setQuickNew((cur) => (cur ? { ...cur, name: res.name || cur.name, source: `AI: ${res.source_title || "Internet"}` } : null));
+      toast(`AI internetdan topdi: ${res.name}`);
+    });
+  };
 
   const saveQuickNewAndAdd = () =>
     run(async () => {
@@ -1110,6 +1148,27 @@ function StockInSheet({
               Yopish
             </button>
           </div>
+          {aiEnabled && (
+            <div className="flex flex-wrap gap-2">
+              <input
+                ref={quickPhotoRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => {
+                  identifyQuickNewPhoto(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+              <Btn small tone="gray" disabled={busy} onClick={() => quickPhotoRef.current?.click()}>
+                <Camera className="w-3.5 h-3.5 text-brand-600" /> {busy ? "AI..." : "AI qadoqdan o'qish"}
+              </Btn>
+              <Btn small tone="gray" disabled={busy} onClick={searchQuickNewWeb}>
+                <Sparkles className="w-3.5 h-3.5 text-blue-600" /> AI Internetdan topish
+              </Btn>
+            </div>
+          )}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <div className="col-span-2">
               <Field label="Mahsulot nomi *">

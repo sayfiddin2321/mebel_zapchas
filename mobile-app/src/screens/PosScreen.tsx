@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Banknote, ChevronDown, CreditCard, Eye, EyeOff, HandCoins, MapPin, Maximize2, Mic, Minimize2, Minus, Pencil, Plus, Printer, Scale, ScanLine, Sparkles, Wallet, ShoppingCart, Trash2, UserRound, X, Zap } from "lucide-react";
+import { Banknote, Camera, ChevronDown, CreditCard, Eye, EyeOff, Globe, HandCoins, MapPin, Maximize2, Mic, Minimize2, Minus, Pencil, Plus, Printer, Scale, ScanLine, Search, Sparkles, Wallet, ShoppingCart, Trash2, UserRound, X, Zap } from "lucide-react";
 import { db, enqueueOp, makeUuid, type LocalCategory, type LocalCustomer, type LocalProduct, type LocalQuote, type LocalSale, type LocalUnit, type PaymentType } from "../lib/db";
 import { api } from "../lib/api";
 import { can, getShopMeta, type AuthUser } from "../lib/sync";
@@ -11,7 +11,8 @@ import WeightSaleSheet from "../components/WeightSaleSheet";
 import AISaleSheet, { type AICommand, type AIParseSaleResult } from "../components/AISaleSheet";
 import ReceiptSheet from "../components/ReceiptSheet";
 import Scanner from "../components/Scanner";
-import { findByCode, findByScaleCode, looksMisread, misreadWarning, normalizeBarcode } from "../lib/barcode";
+import { findByCode, findByScaleCode, looksMisread, misreadWarning, normalizeBarcode, splitExtra } from "../lib/barcode";
+import { generateInternalEan13 } from "../lib/barcodeSvg";
 import { lookupCatalog, sourceLabel } from "../lib/catalog";
 import { useHardwareScanner } from "../lib/useHardwareScanner";
 import { QuoteShareSheet } from "./QuotesScreen";
@@ -1665,6 +1666,7 @@ function QuickAddBarcodeSheet({
   const [lookupSource, setLookupSource] = useState("");
   const [webSearch, setWebSearch] = useState(false);
   const [aiHint, setAiHint] = useState<{ text: string; url?: string } | null>(null);
+  const [scanningCode, setScanningCode] = useState(false);
   const photoRef = useRef<HTMLInputElement | null>(null);
   const aiEnabled = getShopMeta()?.ai_enabled !== false && navigator.onLine;
   const [units, setUnits] = useState<LocalUnit[]>([]);
@@ -1681,9 +1683,36 @@ function QuickAddBarcodeSheet({
     });
   }, []);
 
+  const runCatalogLookup = (rawCode: string) => {
+    const clean = normalizeBarcode(rawCode);
+    if (!clean) return;
+    setBarcode(clean);
+    setAiHint(null);
+    setLookupStatus("loading");
+    lookupCatalog(clean)
+      .then((res) => {
+        if (res.found && res.name) {
+          setName(res.name);
+          if (res.image_url) setImageUrl(res.image_url);
+          if (res.unit_short) setUnit(res.unit_short);
+          if (res.category_id) setCategoryId(String(res.category_id));
+          setLookupSource(res.source || "");
+          setLookupStatus("found");
+          setTimeout(() => priceRef.current?.focus(), 100);
+        } else {
+          setLookupStatus("miss");
+          setTimeout(() => nameRef.current?.focus(), 100);
+        }
+      })
+      .catch(() => {
+        setLookupStatus("miss");
+        setTimeout(() => nameRef.current?.focus(), 100);
+      });
+  };
+
   useEffect(() => {
     if (!looksLikeBarcode) {
-      setTimeout(() => priceRef.current?.focus(), 120);
+      setTimeout(() => (name ? priceRef.current?.focus() : nameRef.current?.focus()), 120);
       return;
     }
     let cancelled = false;
@@ -1715,31 +1744,37 @@ function QuickAddBarcodeSheet({
   }, [initialInput, looksLikeBarcode]);
 
   useEffect(() => {
-    if (lookupStatus !== "miss" || !aiEnabled) return;
+    if (!aiEnabled) return;
     api<{ enabled: boolean; web_search: boolean }>("/ai/status/")
-      .then((s) => setWebSearch(s.enabled && s.web_search))
+      .then((s) => setWebSearch(Boolean(s.enabled && s.web_search)))
       .catch(() => undefined);
-  }, [lookupStatus, aiEnabled]);
+  }, [aiEnabled]);
 
-  /** Qadoq yozuvidan nomini o'qiydi. Skanerlangan shtrix-kod o'zgarmaydi. */
+  /** Qadoq yozuvidan nomini, birligini va (bo'lsa) shtrix-kodini AI bilan o'qiydi. */
   const readPackage = (file: File | undefined) => {
     if (!file) return;
     run(async () => {
       const fd = new FormData();
       fd.append("image", file);
-      const res = await api<{ name: string; category_id: number | null; unit_short: string }>("/ai/identify-product/", "POST", fd);
+      const res = await api<{ name: string; category_id: number | null; unit_short: string; barcode?: string }>("/ai/identify-product/", "POST", fd);
       if (!res.name) throw new Error("Qadoqdagi yozuv o'qilmadi. Yaqinroqdan oling yoki nomini yozing");
       setName(res.name);
+      if (!barcode.trim() && res.barcode) setBarcode(normalizeBarcode(res.barcode));
       if (res.category_id) setCategoryId(String(res.category_id));
       if (res.unit_short) setUnit(res.unit_short);
-      setAiHint({ text: "AI qadoqdan o'qidi. Nomini tekshirib, narxini yozing." });
+      setAiHint({ text: "AI qadoqdan o'qidi. Nomini tekshirib, sotish narxini yozing." });
       setTimeout(() => priceRef.current?.focus(), 100);
     });
   };
 
-  const searchWeb = () =>
+  const searchWeb = () => {
+    const clean = normalizeBarcode(barcode);
+    if (!clean) {
+      toast("Avval shtrix-kodni skanerlang yoki kiriting", true);
+      return;
+    }
     run(async () => {
-      const res = await api<{ found: boolean; name?: string; source_url?: string; source_title?: string }>("/ai/find-barcode/", "POST", { code: barcode });
+      const res = await api<{ found: boolean; name?: string; source_url?: string; source_title?: string }>("/ai/find-barcode/", "POST", { code: clean });
       if (!res.found || !res.name) {
         setAiHint({ text: "Internetda ham topilmadi. Qadoqni rasmga oling yoki nomini yozing." });
         return;
@@ -1748,6 +1783,7 @@ function QuickAddBarcodeSheet({
       setAiHint({ text: `AI internetdan topdi (${res.source_title || "manba"}). Qadoqdagi nom bilan solishtiring.`, url: res.source_url });
       setTimeout(() => priceRef.current?.focus(), 100);
     });
+  };
 
   const save = (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -1815,10 +1851,38 @@ function QuickAddBarcodeSheet({
   return (
     <Sheet title="Tezkor qo'shish va sotish" onClose={onClose}>
       <form onSubmit={save} className="space-y-3">
+        {/* Doim ko'rinadigan Tezkor Skaner + AI Rasm/Internet paneli */}
+        <input
+          ref={photoRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="hidden"
+          onChange={(e) => {
+            readPackage(e.target.files?.[0]);
+            e.target.value = "";
+          }}
+        />
+        <div className="flex flex-wrap gap-2">
+          <Btn small tone="gray" className="!bg-slate-900 !text-white hover:!bg-slate-800" disabled={busy} onClick={() => setScanningCode(true)}>
+            <ScanLine className="w-3.5 h-3.5" /> Shtrix-kod skaner
+          </Btn>
+          {aiEnabled && (
+            <Btn small tone="gray" className="!bg-brand-50 !text-brand-800 hover:!bg-brand-100 border border-brand-200" disabled={busy} onClick={() => photoRef.current?.click()}>
+              <Camera className="w-3.5 h-3.5 text-brand-600" /> {busy ? "AI o'qiyapti..." : "AI qadoqdan o'qish"}
+            </Btn>
+          )}
+          {aiEnabled && webSearch && barcode.trim().length >= 6 && (
+            <Btn small tone="gray" disabled={busy} onClick={searchWeb}>
+              <Globe className="w-3.5 h-3.5 text-blue-600" /> AI Internetdan topish
+            </Btn>
+          )}
+        </div>
+
         {lookupStatus === "loading" && (
           <div className="p-3 rounded-2xl bg-brand-50 text-brand-800 text-xs font-semibold flex items-center gap-2">
             <Sparkles className="w-4 h-4 animate-pulse shrink-0" />
-            Shtrix-kod (#{barcode}) umumiy bazadan qidirilmoqda...
+            Shtrix-kod (#{barcode}) 134 000+ bazadan qidirilmoqda...
           </div>
         )}
         {lookupStatus === "found" && (
@@ -1836,30 +1900,7 @@ function QuickAddBarcodeSheet({
         )}
         {lookupStatus === "miss" && (
           <div className="p-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
-            Bu shtrix-kod bazada yangi. Bir marta kiritsangiz, keyingi safar 1 soniyada chiqadi!
-            {aiEnabled && (
-              <div className="flex flex-wrap gap-2 mt-2">
-                <input
-                  ref={photoRef}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  className="hidden"
-                  onChange={(e) => {
-                    readPackage(e.target.files?.[0]);
-                    e.target.value = "";
-                  }}
-                />
-                <Btn small tone="gray" disabled={busy} onClick={() => photoRef.current?.click()}>
-                  <Sparkles className="w-3.5 h-3.5 text-brand-600" /> {busy ? "AI o'qiyapti..." : "Qadoqni rasmga olish"}
-                </Btn>
-                {webSearch && (
-                  <Btn small tone="gray" disabled={busy} onClick={searchWeb}>
-                    Internetdan qidirish
-                  </Btn>
-                )}
-              </div>
-            )}
+            Bu shtrix-kod bazada yangi. Yuqoridagi <b>AI qadoqdan o&apos;qish</b> ni bosing yoki nomini yozing — keyingi safar 1 soniyada chiqadi!
           </div>
         )}
         {aiHint && (
@@ -1924,9 +1965,45 @@ function QuickAddBarcodeSheet({
           ))}
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <Field label="Shtrix-kod">
-            <input value={barcode} onChange={(e) => setBarcode(e.target.value)} placeholder="47800..." className={`${inputCls} font-mono text-xs`} />
+            <div className="flex gap-1">
+              <input value={barcode} onChange={(e) => setBarcode(e.target.value)} placeholder="47800..." className={`${inputCls} font-mono text-xs`} />
+              <button
+                type="button"
+                aria-label="Bazadan qidirish"
+                title="Shtrix-kodni bazadan topish"
+                disabled={busy || !barcode.trim()}
+                onClick={() => runCatalogLookup(barcode)}
+                className="px-2.5 rounded-xl bg-brand-600 text-white disabled:opacity-40"
+              >
+                <Search className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Kod yaratish"
+                title="Standart 200... shtrix-kod yaratish"
+                onClick={async () => {
+                  const all = await db.products.toArray();
+                  const used = new Set(all.flatMap((p) => [p.barcode, ...splitExtra(p.extra_barcodes)]).filter(Boolean));
+                  const code = generateInternalEan13(used);
+                  setBarcode(code);
+                  toast(`Shtrix-kod yaratildi: ${code}`);
+                }}
+                className="px-2.5 rounded-xl bg-emerald-600 text-white"
+              >
+                <Sparkles className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Skanerlash"
+                title="Kamera bilan shtrix-kod skanerlash"
+                onClick={() => setScanningCode(true)}
+                className="px-2.5 rounded-xl bg-slate-900 text-white"
+              >
+                <ScanLine className="w-4 h-4" />
+              </button>
+            </div>
           </Field>
           <Field label="Kategoriya">
             <select value={categoryId} onChange={(e) => setCategoryId(e.target.value)} className={inputCls}>
@@ -1944,6 +2021,15 @@ function QuickAddBarcodeSheet({
           {busy ? "Saqlanmoqda..." : "Saqlash va savatga qo'shish →"}
         </Btn>
       </form>
+      {scanningCode && (
+        <Scanner
+          onClose={() => setScanningCode(false)}
+          onCode={(code) => {
+            setScanningCode(false);
+            runCatalogLookup(code);
+          }}
+        />
+      )}
     </Sheet>
   );
 }
