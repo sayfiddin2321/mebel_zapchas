@@ -27,5 +27,6 @@ Thumbs.db
 *.log
 
 apk-tayyor/
+downloads/
 desktop/node_modules/
 desktop/dist/

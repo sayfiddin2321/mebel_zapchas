@@ -27,7 +27,8 @@ export type Page = "sales" | "quotes" | "stock_in" | "shift" | "cash" | "custome
 
 /** Telefon ko'rinishi oynasi ichidamizmi */
 const IN_PREVIEW = window.self !== window.top;
-const SYNC_INTERVAL_MS = 60_000;
+// Boshqa kassirlarning savdosi va qoldiq shu oraliqda ko'rinadi; o'zgarish bo'lmasa so'rov juda yengil
+const SYNC_INTERVAL_MS = 30_000;
 const FAST_RETRY_MS = 15_000;
 
 interface Release {

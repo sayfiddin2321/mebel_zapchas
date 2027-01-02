@@ -7,6 +7,7 @@ from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
+from apps.common.models import lock_shop
 from apps.audit.models import log_audit
 from apps.common.exceptions import BusinessError
 from apps.common.utils import MONEY, parse_client_datetime, to_decimal
@@ -257,6 +258,7 @@ def apply_debt_payment(
     client_uuid=None,
     paid_at=None,
 ) -> DebtPayment:
+    lock_shop(debt.shop_id)
     from apps.sales.services import check_method, record_cash
 
     amount = to_decimal(amount, "To'lov summasi", positive=True, quant=MONEY)
@@ -330,6 +332,7 @@ def reduce_debt_for_return(debt: Debt, amount: Decimal, *, cancelled: bool) -> D
 
 @transaction.atomic
 def reschedule_debt(*, debt: Debt, due_date, user) -> Debt:
+    lock_shop(debt.shop_id)
     debt = Debt.objects.select_for_update().get(pk=debt.pk)
     if debt.remaining_amount <= 0:
         raise BusinessError("Yopilgan nasiya muddatini o'zgartirib bo'lmaydi.")

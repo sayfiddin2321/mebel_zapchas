@@ -1,7 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 
 from django.conf import settings
-from django.core.cache import cache
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework import serializers, viewsets
@@ -16,6 +15,7 @@ from apps.ai_assistant.key_pool import (
     _INVALID_MODEL_PLACEHOLDERS,
     _env_gemini_entries,
     detect_provider_from_key,
+    get_candidate_keys,
     has_any_ai_key,
     test_provider_key,
 )
@@ -30,7 +30,9 @@ from apps.ai_assistant.services import (
     quick_sale_command,
     scan_invoice_image,
     transcribe_audio,
+    use_ai_quota,
 )
+from apps.common.exceptions import BusinessError
 from apps.common.permissions import IsActiveShopMember, IsSuperAdmin, make_employee_permission
 
 
@@ -48,13 +50,7 @@ def _check_ai_access(request, count=True):
             status=403,
         )
     if count:
-        key = f"ai-used:{shop.id}:{timezone.localdate()}"
-        cache.add(key, 0, 26 * 3600)
-        try:
-            used = cache.incr(key)
-        except ValueError:
-            used = 1
-        if used > settings.AI_DAILY_LIMIT_PER_SHOP:
+        if not use_ai_quota(shop):
             return None, Response(
                 {"detail": "Bugungi AI so'rovlari tugadi. Skaner va qidiruv orqali savdo davom etadi, AI ertaga yana ishlaydi."},
                 status=429,
@@ -97,19 +93,44 @@ class AIParseSaleView(APIView):
             shop, err = _check_ai_access(request)
             if err:
                 return err
-            text = transcribe_audio(audio_file.read(), getattr(audio_file, "content_type", "") or "audio/webm")
+            return Response(self._listen(shop, request.user, audio_file.read(), getattr(audio_file, "content_type", "") or "audio/webm"))
 
-        command = parse_command(shop, request.user, text)
-        if command:
-            return Response(command_result(command, text))
-        quick = quick_sale_command(shop, text)
-        if quick:
-            return Response(quick)
-        if not audio_file:
-            shop, err = _check_ai_access(request)
-            if err:
-                return err
+        ready = self._without_ai(shop, request.user, text)
+        if ready:
+            return Response(ready)
+        shop, err = _check_ai_access(request)
+        if err:
+            return err
         return Response(parse_sale_command(shop, text))
+
+    @staticmethod
+    def _without_ai(shop, user, text):
+        command = parse_command(shop, user, text)
+        return command_result(command, text) if command else quick_sale_command(shop, text)
+
+    def _listen(self, shop, user, audio, mime):
+        """Birinchi AI gapni noto'g'ri eshitib hech narsa topilmasa, Gemini bir marta qayta eshitadi."""
+        cands = get_candidate_keys("audio", advance_rr=False)
+        second = bool(cands) and cands[0].provider != "GEMINI" and any(c.provider == "GEMINI" for c in cands)
+        first, problem = None, None
+        try:
+            text = transcribe_audio(audio, mime)
+            first = self._without_ai(shop, user, text) or parse_sale_command(shop, text)
+            if "command" in first or first.get("items"):
+                return first
+        except BusinessError as exc:
+            problem = exc
+        if second:
+            try:
+                text = transcribe_audio(audio, mime, only_gemini=True)
+                again = self._without_ai(shop, user, text) or parse_sale_command(shop, text)
+                if "command" in again or again.get("items") or first is None:
+                    return again
+            except BusinessError:
+                pass
+        if first is None:
+            raise problem
+        return first
 
 
 class AIScanInvoiceView(APIView):

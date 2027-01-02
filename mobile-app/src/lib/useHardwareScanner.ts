@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 
-const MAX_GAP_MS = 45;
+// Arzon Bluetooth skanerlar belgilar orasida 50-80 ms kutadi. Odam bunchalik tez 4 ta belgi va Enter bosmaydi
+const MAX_GAP_MS = 100;
 const MIN_LENGTH = 4;
 
 /**
@@ -24,12 +25,13 @@ export function useHardwareScanner(onCode: (code: string) => void, enabled = tru
     };
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
-      const numeric = el instanceof HTMLInputElement && /^(decimal|numeric)$/.test(el.inputMode) ? el : null;
+      const numeric = el instanceof HTMLInputElement && /^(decimal|numeric|none)$/.test(el.inputMode) ? el : null;
       if (!numeric && el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable)) {
         reset();
         return;
       }
-      const now = performance.now();
+      // Tugma bosilgan vaqt: dastur band bo'lib (sinxron, rasm) kechiksa ham kodning boshi kesilmaydi
+      const now = e.timeStamp;
       if (now - last > MAX_GAP_MS || field !== numeric) reset();
       if (e.key === "Enter" || e.key === "Tab") {
         if (buffer.length >= (field ? 8 : MIN_LENGTH)) {

@@ -88,6 +88,12 @@ class Product(TenantModel):
     def __str__(self):
         return f"{self.name} [{self.warehouse_location or '-'}]"
 
+    def save(self, *args, **kwargs):
+        # Qoldiq faqat StockMovement.record orqali o'zgaradi: narx tahrirlanayotganda o'tgan savdo bekor bo'lib ketmasin
+        if not self._state.adding and kwargs.get("update_fields") is None and not kwargs.get("force_insert"):
+            kwargs["update_fields"] = {f.name for f in self._meta.concrete_fields if not f.primary_key and f.name != "stock_qty"}
+        super().save(*args, **kwargs)
+
     def convert_to_base_qty(self, qty: Decimal, unit: Unit | None) -> Decimal:
         """Convert quantity in a given unit to product's base_unit."""
         qty = Decimal(str(qty))

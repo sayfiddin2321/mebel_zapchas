@@ -228,7 +228,9 @@ def build_database_backup_bytes() -> tuple[str, bytes]:
             env = os.environ.copy()
             if db_cfg.get("PASSWORD"):
                 env["PGPASSWORD"] = str(db_cfg["PASSWORD"])
+            # AI kalitlari va bot tokeni Telegramga chiqmasin (tiklangandan keyin Super Admin'da qayta kiritiladi)
             cmd = ["pg_dump", "--no-owner", "--no-acl"]
+            cmd += [f"--exclude-table-data={t}" for t in ("ai_assistant_aiproviderkey", "telegram_bot_telegrambotsettings")]
             if db_cfg.get("HOST"):
                 cmd += ["-h", str(db_cfg["HOST"])]
             if db_cfg.get("PORT"):
@@ -244,7 +246,7 @@ def build_database_backup_bytes() -> tuple[str, bytes]:
     buf = io.StringIO()
     call_command(
         "dumpdata",
-        exclude=["contenttypes", "auth.permission", "sessions", "inventory.GlobalCatalogProduct"],
+        exclude=["contenttypes", "auth.permission", "sessions", "inventory.GlobalCatalogProduct", "ai_assistant.AIProviderKey", "telegram_bot.TelegramBotSettings"],
         stdout=buf,
     )
     return f"savdopos_backup_{stamp}.json.gz", gzip.compress(buf.getvalue().encode("utf-8"))

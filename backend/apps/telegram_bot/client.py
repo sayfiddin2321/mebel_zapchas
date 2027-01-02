@@ -43,10 +43,14 @@ def tg_call(method: str, payload: dict | None = None, *, files=None, token: str 
     if not tok:
         raise RuntimeError("Telegram bot tokeni kiritilmagan.")
     url = f"https://api.telegram.org/bot{tok}/{method}"
-    if files:
-        res = requests.post(url, data=payload or {}, files=files, timeout=timeout)
-    else:
-        res = requests.post(url, json=payload or {}, timeout=timeout)
+    try:
+        if files:
+            res = requests.post(url, data=payload or {}, files=files, timeout=timeout)
+        else:
+            res = requests.post(url, json=payload or {}, timeout=timeout)
+    except requests.RequestException as exc:
+        # requests xatosi matnida bot tokenli manzil bor: log va chatga chiqib ketmasin
+        raise RuntimeError(f"Telegram bilan aloqa yo'q ({type(exc).__name__})") from None
     try:
         data = res.json()
     except Exception:
@@ -108,8 +112,11 @@ def download_file(file_id: str, *, token: str | None = None) -> tuple[bytes, str
     if not file_path:
         raise RuntimeError("Telegram fayl manzili topilmadi")
     url = f"https://api.telegram.org/file/bot{tok}/{file_path}"
-    res = requests.get(url, timeout=25)
-    res.raise_for_status()
+    try:
+        res = requests.get(url, timeout=25)
+        res.raise_for_status()
+    except requests.RequestException as exc:
+        raise RuntimeError(f"Telegramdan fayl yuklanmadi ({type(exc).__name__})") from None
     mime = "audio/ogg"
     if file_path.endswith(".mp3"):
         mime = "audio/mpeg"

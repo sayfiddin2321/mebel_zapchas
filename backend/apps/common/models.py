@@ -1,6 +1,20 @@
 import uuid
-from django.db import models, transaction
+from django.db import connection, models, transaction
 from django.db.models import F
+
+
+def lock_shop(shop_id) -> None:
+    """
+    Tranzaksiya boshida chaqiriladi: bir do'konning pul va qoldiq amallari navbat bilan bajariladi.
+    Aks holda ikki kassir bir vaqtda sotganda biri tovarni, ikkinchisi do'konni qulflab, bir-birini kutib qoladi.
+    """
+    from apps.shops.models import Shop
+
+    if not connection.features.has_select_for_update:
+        # SQLite: birinchi yozuv bazani band qiladi, qolganlar navbat kutadi
+        Shop.objects.filter(pk=shop_id).update(sync_version=F("sync_version"))
+        return
+    Shop.objects.select_for_update(no_key=True).filter(pk=shop_id).values_list("pk", flat=True).first()
 
 
 class SyncableModel(models.Model):

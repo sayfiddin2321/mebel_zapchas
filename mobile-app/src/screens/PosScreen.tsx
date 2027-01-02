@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Banknote, ChevronDown, CreditCard, Eye, EyeOff, HandCoins, MapPin, Maximize2, Minimize2, Minus, Pencil, Plus, Printer, Scale, ScanLine, Sparkles, Wallet, ShoppingCart, Trash2, UserRound, X, Zap } from "lucide-react";
+import { Banknote, ChevronDown, CreditCard, Eye, EyeOff, HandCoins, MapPin, Maximize2, Mic, Minimize2, Minus, Pencil, Plus, Printer, Scale, ScanLine, Sparkles, Wallet, ShoppingCart, Trash2, UserRound, X, Zap } from "lucide-react";
 import { db, enqueueOp, makeUuid, type LocalCategory, type LocalCustomer, type LocalProduct, type LocalQuote, type LocalSale, type LocalUnit, type PaymentType } from "../lib/db";
 import { api } from "../lib/api";
 import { can, getShopMeta, type AuthUser } from "../lib/sync";
@@ -7,6 +7,7 @@ import { addDays, formatUZS, localDate, matchesSearch, normalizePhone, parseNum,
 import { pulseElement } from "../lib/motion";
 import { getPrinterConfig, printSaleReceipt } from "../lib/printer";
 import { ask, Avatar, Btn, Chip, confirmAsk, Empty, Field, inputCls, NumInput, SearchBox, Sheet, toast, useBusy, useLimited } from "../components/ui";
+import WeightSaleSheet from "../components/WeightSaleSheet";
 import AISaleSheet, { type AICommand, type AIParseSaleResult } from "../components/AISaleSheet";
 import ReceiptSheet from "../components/ReceiptSheet";
 import Scanner from "../components/Scanner";
@@ -88,6 +89,8 @@ function loadWorkspace(): CartWorkspace {
   return { activeId: first.id, nextNum: 2, tabs: [first] };
 }
 
+const isWeighable = (p: LocalProduct) => /^(kg|кг)$/i.test(p.base_unit_name.trim());
+
 export default function PosScreen({ user, onDataChanged, refreshTick }: { user: AuthUser; onDataChanged: () => void; refreshTick: number }) {
   const [query, setQuery] = useState("");
   const [products, setProducts] = useState<LocalProduct[]>([]);
@@ -103,6 +106,7 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
   const [quickAddCode, setQuickAddCode] = useState<string | null>(null);
   const [showAI, setShowAI] = useState(false);
   const [weightProduct, setWeightProduct] = useState<LocalProduct | null>(null);
+  const scanAfterWeight = useRef(false);
   const [aiCheckoutHint, setAiCheckoutHint] = useState<{ mode?: PayMode; dueDate?: string | null; given?: number } | null>(null);
   const [receipt, setReceipt] = useState<LocalSale | null>(null);
   const [lastSale, setLastSale] = useState<LocalSale | null>(null);
@@ -308,6 +312,11 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
 
   function addByCode(code: string): boolean {
     const product = findByCode(products, code);
+    if (product && isWeighable(product)) {
+      // Oddiy tarozi: og'irlikni kassir kiritadi, 1 kg deb o'zimiz qo'shmaymiz
+      setWeightProduct(product);
+      return true;
+    }
     if (product) {
       addToCart(product);
       toast(`${product.name} savatga qo'shildi`);
@@ -322,16 +331,18 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
     return false;
   }
 
-  function applyAIResult(res: AIParseSaleResult, goCheckout: boolean) {
+  /** Qo'shilgan tovarlar va "bekor qilish" funksiyasini qaytaradi (telefonda hali yo'q tovar qo'shilmaydi). */
+  function applyAIResult(res: AIParseSaleResult, goCheckout: boolean): { added: string[]; skipped: string[]; undo: () => void } {
     const byUuid = new Map(products.map((p) => [p.client_uuid, p]));
+    const known = res.items.filter((it) => byUuid.has(it.product_uuid));
+    const skipped = res.items.filter((it) => !byUuid.has(it.product_uuid)).map((it) => it.name);
+    const before = { cart, customer };
     setCart((prev) => {
       const next = [...prev];
-      for (const it of res.items) {
-        const prod = byUuid.get(it.product_uuid);
-        if (!prod) continue;
-        const idx = next.findIndex((c) => c.uuid === prod.client_uuid && c.unit === it.unit);
+      for (const it of known) {
+        const idx = next.findIndex((c) => c.uuid === it.product_uuid && c.unit === it.unit);
         if (idx < 0) {
-          next.push({ uuid: prod.client_uuid, unit: it.unit, qty: String(round3(it.quantity)), price: null });
+          next.push({ uuid: it.product_uuid, unit: it.unit, qty: String(round3(it.quantity)), price: null });
         } else {
           next[idx] = { ...next[idx], qty: String(round3(parseNum(next[idx].qty) + it.quantity)) };
         }
@@ -342,12 +353,20 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
       const found = customers.find((c) => c.client_uuid === res.customer!.client_uuid) ?? null;
       if (found) setCustomer(found);
     }
-    setShowAI(false);
-    toast(`${res.items.length} xil tovar savatga qo'shildi`);
-    if (goCheckout) {
+    if (skipped.length) toast(`Telefonda hali yo'q, qo'shilmadi: ${skipped.join(", ")}. Sinxronlang`, true);
+    if (goCheckout && known.length) {
+      setShowAI(false);
       setAiCheckoutHint({ mode: res.payment_mode || undefined, dueDate: res.due_date });
       setCheckout(true);
     }
+    return {
+      added: known.map((it) => `${it.name} ${it.quantity} ${it.unit}`),
+      skipped,
+      undo: () => {
+        setCart(before.cart);
+        setCustomer(before.customer);
+      },
+    };
   }
 
   /** Ovozli yordamchi buyrug'i. Savdoni hech qachon o'zi yakunlamaydi: to'lov oynasini ochadi, kassir tasdiqlaydi. */
@@ -406,13 +425,21 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
   const quickProducts = useMemo(() => products.filter((p) => p.is_quick_item).slice(0, 14), [products]);
   const shopType = meta?.shop_type || "BAZA";
   const aiEnabled = meta?.ai_enabled !== false;
-  const isWeighable = (p: LocalProduct) => /^(kg|кг)$/i.test(p.base_unit_name.trim());
   const onProductClick = (p: LocalProduct, el?: HTMLElement | null) => {
-    if (shopType === "MARKET" && isWeighable(p)) {
+    if (isWeighable(p)) {
       setWeightProduct(p);
       return;
     }
     addToCart(p, el);
+  };
+
+  /** Kameradan kelgan bo'lsa, og'irlik kiritilgach skaner yana ochiladi */
+  const closeWeight = () => {
+    setWeightProduct(null);
+    if (scanAfterWeight.current) {
+      scanAfterWeight.current = false;
+      setScanning(true);
+    }
   };
 
   const patchLine = (index: number, patch: Partial<CartLine>) => setCart((prev) => prev.map((c, i) => (i === index ? { ...c, ...patch } : c)));
@@ -743,13 +770,13 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
           {aiEnabled && (
             <button
               type="button"
-              aria-label="AI Tezkor Savdo"
-              title="AI Ovozli / Matnli Savdo"
+              aria-label="Ovoz bilan savdo"
+              title="Ovoz yoki matn bilan savdo"
               onClick={() => setShowAI(true)}
               className="px-3.5 rounded-2xl bg-brand-600 hover:bg-brand-700 text-white shrink-0 inline-flex items-center gap-1.5 text-xs font-bold transition shadow-sm"
             >
-              <Sparkles className="w-4 h-4" />
-              <span className="hidden sm:inline">AI</span>
+              <Mic className="w-5 h-5" />
+              <span className="hidden sm:inline">Ovoz</span>
             </button>
           )}
           <button type="button" aria-label="Kamera bilan skanerlash" onClick={() => setScanning(true)} className="px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white shrink-0 transition">
@@ -1005,7 +1032,14 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
           onClose={() => setScanning(false)}
           onContinuousCode={(code) => {
             const trimmed = code.trim();
-            const matched = findByCode(products, trimmed) ?? findByScaleCode(products, trimmed)?.product;
+            const exact = findByCode(products, trimmed);
+            if (exact && isWeighable(exact)) {
+              scanAfterWeight.current = true;
+              setScanning(false);
+              setWeightProduct(exact);
+              return { ok: true, close: true, label: exact.name };
+            }
+            const matched = exact ?? findByScaleCode(products, trimmed)?.product;
             if (addByCode(trimmed)) {
               return { ok: true, label: matched ? `${matched.name} savatga qo'shildi` : `${trimmed} qo'shildi` };
             }
@@ -1045,15 +1079,17 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
           }}
         />
       )}
-      {showAI && <AISaleSheet onClose={() => setShowAI(false)} onApply={applyAIResult} onCommand={runAICommand} />}
+      {showAI && <AISaleSheet onClose={() => setShowAI(false)} onApply={applyAIResult} onCommand={runAICommand} cartTotal={total} cartCount={lines.length} />}
       {weightProduct && (
         <WeightSaleSheet
           product={weightProduct}
-          onClose={() => setWeightProduct(null)}
+          inCart={needed[weightProduct.client_uuid] || 0}
+          allowNegative={Boolean(meta?.allow_negative_stock)}
+          onClose={closeWeight}
           onAdd={(qty) => {
             addToCart(weightProduct, null, qty);
             toast(`${weightProduct.name} · ${qty} ${weightProduct.base_unit_name} savatga qo'shildi`);
-            setWeightProduct(null);
+            closeWeight();
           }}
         />
       )}
@@ -1117,73 +1153,6 @@ export default function PosScreen({ user, onDataChanged, refreshTick }: { user: 
       )}
       {savedQuote && <QuoteShareSheet quote={savedQuote} onClose={() => setSavedQuote(null)} />}
     </div>
-  );
-}
-
-function WeightSaleSheet({ product, onClose, onAdd }: { product: LocalProduct; onClose: () => void; onAdd: (qtyKg: number) => void }) {
-  const [by, setBy] = useState<"WEIGHT" | "AMOUNT">("WEIGHT");
-  const [weight, setWeight] = useState("1");
-  const [amount, setAmount] = useState("");
-  const price = Math.max(1, product.sell_price);
-  const qtyKg = by === "WEIGHT" ? round3(parseNum(weight)) : round3(parseNum(amount) / price);
-  const totalUzs = round2(qtyKg * price);
-
-  return (
-    <Sheet title={`${product.name} (${formatUZS(price)} / ${product.base_unit_name})`} onClose={onClose}>
-      <div className="grid grid-cols-2 gap-1.5">
-        <Chip active={by === "WEIGHT"} onClick={() => setBy("WEIGHT")}>
-          Og&apos;irlik ({product.base_unit_name})
-        </Chip>
-        <Chip active={by === "AMOUNT"} onClick={() => setBy("AMOUNT")}>
-          Summa bo&apos;yicha (so&apos;m)
-        </Chip>
-      </div>
-
-      {by === "WEIGHT" ? (
-        <div className="space-y-2.5">
-          <Field label={`Tarozidagi og'irlik (${product.base_unit_name})`}>
-            <NumInput value={weight} onChange={(e) => setWeight(e.target.value)} placeholder="1.35" className="!text-xl !font-bold" />
-          </Field>
-          <div className="flex flex-wrap gap-1.5">
-            {[0.25, 0.5, 1, 1.5, 2, 5].map((w) => (
-              <Chip key={w} active={parseNum(weight) === w} onClick={() => setWeight(String(w))}>
-                {w} {product.base_unit_name}
-              </Chip>
-            ))}
-          </div>
-        </div>
-      ) : (
-        <div className="space-y-2.5">
-          <Field label="Mijoz qancha pulga so'radi? (so'm)">
-            <NumInput value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="20000" className="!text-xl !font-bold" />
-          </Field>
-          <div className="flex flex-wrap gap-1.5">
-            {[5000, 10000, 20000, 30000, 50000].map((s) => (
-              <Chip key={s} active={parseNum(amount) === s} onClick={() => setAmount(String(s))}>
-                {(s / 1000).toLocaleString("ru-RU")} ming
-              </Chip>
-            ))}
-          </div>
-        </div>
-      )}
-
-      <div className="p-3.5 rounded-2xl bg-brand-50 border border-brand-200 flex items-center justify-between">
-        <div>
-          <div className="text-xs text-brand-700">Hisoblangan miqdor</div>
-          <div className="text-lg font-extrabold text-brand-950 tabular-nums">
-            {qtyKg} {product.base_unit_name}
-          </div>
-        </div>
-        <div className="text-right">
-          <div className="text-xs text-brand-700">Jami summa</div>
-          <div className="text-lg font-extrabold text-brand-700 tabular-nums">{formatUZS(totalUzs)}</div>
-        </div>
-      </div>
-
-      <Btn disabled={qtyKg <= 0} onClick={() => onAdd(qtyKg)}>
-        Savatga qo&apos;shish ({qtyKg} {product.base_unit_name})
-      </Btn>
-    </Sheet>
   );
 }
 

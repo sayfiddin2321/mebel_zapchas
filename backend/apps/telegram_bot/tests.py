@@ -216,3 +216,40 @@ class TelegramBotWatchdogAndAdminTests(TestCase):
         self.assertNotIn("bot_token", r_adm.data)
         self.assertTrue(r_adm.data["has_token"])
         self.assertIn("https://t.me/SavdoPOSBot?start=admin_", r_adm.data["admin_link_url"])
+
+
+class TelegramDeliveryTests(TestCase):
+    """Bitta chat ishlamasa ham hisobot kuniga bir marta borsin va token hech qayerga chiqmasin."""
+
+    def test_blocked_chat_does_not_repeat_report(self):
+        from apps.telegram_bot import handlers
+        from apps.telegram_bot.models import ShopTelegramSettings, TelegramBotSettings
+
+        cfg = TelegramBotSettings.get_solo()
+        cfg.bot_token = "1:test"
+        cfg.save()
+        shop = Shop.objects.create(name="D", phone="+998901112233")
+        sc = ShopTelegramSettings.for_shop(shop)
+        sc.chat_id, sc.daily_report_hour = "111, 222", 0
+        sc.save()
+        got = []
+
+        def send(cid, text, **kw):
+            if cid == "222":
+                raise RuntimeError("blocked by the user")
+            got.append(cid)
+
+        with patch.object(handlers, "send_message", side_effect=send):
+            handlers.run_scheduled_tasks()
+            handlers.run_scheduled_tasks()
+        self.assertEqual(got, ["111"])
+
+    def test_network_error_hides_bot_token(self):
+        import requests
+
+        from apps.telegram_bot import client
+
+        err = requests.ConnectionError("https://api.telegram.org/bot1:SECRET/getFile")
+        with patch.object(client.requests, "post", side_effect=err), self.assertRaises(RuntimeError) as cm:
+            client.tg_call("getFile", token="1:SECRET")
+        self.assertNotIn("SECRET", str(cm.exception))

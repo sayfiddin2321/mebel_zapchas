@@ -3,6 +3,7 @@ import { Barcode, Minus, Plus, Printer, Search, Sparkles, Tag, Trash2 } from "lu
 import { db, enqueueUpsert, type LocalProduct } from "../lib/db";
 import { getShopMeta } from "../lib/sync";
 import { generateInternalEan13, renderBarcodeSvg } from "../lib/barcodeSvg";
+import { printHtml } from "../lib/printer";
 import { formatUZS, matchesSearch } from "../lib/util";
 import { Btn, Chip, Sheet, toast, useBusy } from "./ui";
 
@@ -95,35 +96,6 @@ function buildLabelsDocument(
   }">${cards.join("")}</div></body></html>`;
 }
 
-function triggerPrintHtml(htmlDoc: string) {
-  const frame = document.createElement("iframe");
-  frame.style.position = "fixed";
-  frame.style.right = "0";
-  frame.style.bottom = "0";
-  frame.style.width = "0";
-  frame.style.height = "0";
-  frame.style.border = "0";
-  document.body.appendChild(frame);
-  const doc = frame.contentDocument || frame.contentWindow?.document;
-  if (!doc) {
-    document.body.removeChild(frame);
-    return;
-  }
-  doc.open();
-  doc.write(htmlDoc);
-  doc.close();
-  window.setTimeout(() => {
-    try {
-      frame.contentWindow?.focus();
-      frame.contentWindow?.print();
-    } finally {
-      window.setTimeout(() => {
-        if (frame.parentNode) frame.parentNode.removeChild(frame);
-      }, 1500);
-    }
-  }, 150);
-}
-
 export default function LabelPrintSheet({
   initial,
   products,
@@ -190,7 +162,7 @@ export default function LabelPrintSheet({
   const handlePrint = () => {
     if (!items.length) return toast("Avval mahsulot tanlang", true);
     const htmlDoc = buildLabelsDocument(items, format, shopName, showShop, showPrice);
-    triggerPrintHtml(htmlDoc);
+    run(() => printHtml(htmlDoc, format === "a4" ? 210 : format === "80mm" ? 80 : 58, "SavdoPOS yorliq"));
   };
 
   const previewProduct = items[0]?.product;

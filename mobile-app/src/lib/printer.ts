@@ -164,6 +164,20 @@ function printHtmlInBrowser(html: string) {
   }, 140);
 }
 
+/** Yorliq/sennik kabi tayyor HTML. Android WebView'da window.print() ishlamaydi, shuning uchun tizim printeri orqali. */
+export async function printHtml(html: string, paperWidth: number, jobName: string): Promise<void> {
+  if (isElectronDesktop() && window.savdoDesktop && paperWidth === 80) {
+    const res = await window.savdoDesktop.printSilent(html, 80, getPrinterConfig().desktopPrinter);
+    if (!res.ok) throw new Error(res.error || "Printerga yuborib bo'lmadi");
+    return;
+  }
+  if (isNativeAndroid()) {
+    await PosPrinterNative.printSystem({ html, jobName });
+    return;
+  }
+  printHtmlInBrowser(html);
+}
+
 /**
  * Chekni tanlangan printerga yuboradi:
  * - Windows Desktop (.exe): so'ramasdan to'g'ridan-to'g'ri standart printerdan chiqaradi!

@@ -59,7 +59,7 @@ class AssistantCommandTests(TestCase):
             ("oxirgisini olib tashla", lambda d: d["command"]["action"] == "REMOVE_LAST"),
             ("ikkita non", lambda d: d["items"][0]["quantity"] == 2),
         ]:
-            with patch.object(services, "has_gemini_key", return_value=True), patch.object(
+            with patch("apps.ai_assistant.key_pool.has_any_ai_key", return_value=True), patch.object(
                 services, "_call_gemini_json", return_value={"transcript": heard}
             ) as ai:
                 audio = SimpleUploadedFile("v.webm", b"x" * 500, content_type="audio/webm")

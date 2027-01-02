@@ -54,11 +54,10 @@ PROVIDER_CATALOG: dict[str, dict] = {
     "GROQ": {
         "label": "Groq",
         "base_url": "https://api.groq.com/openai/v1",
-        "default_model": "llama-3.3-70b-versatile",
-        "fallbacks": ("llama-3.3-70b-versatile", "openai/gpt-oss-120b", "llama-3.1-8b-instant"),
-        "vision_model": "meta-llama/llama-4-scout-17b-16e-instruct",
-        "whisper_model": "whisper-large-v3-turbo",
-        "capabilities": ["json", "audio", "vision"],
+        "default_model": "openai/gpt-oss-120b",
+        "fallbacks": ("openai/gpt-oss-120b", "openai/gpt-oss-20b"),
+        "whisper_model": "whisper-large-v3",
+        "capabilities": ["json", "audio"],
     },
     "OPENAI": {
         "label": "OpenAI (ChatGPT)",
@@ -72,9 +71,9 @@ PROVIDER_CATALOG: dict[str, dict] = {
     "ANTHROPIC": {
         "label": "Anthropic Claude",
         "base_url": "https://api.anthropic.com/v1",
-        "default_model": "claude-haiku-4-5",
-        "fallbacks": ("claude-haiku-4-5", "claude-3-5-haiku-latest", "claude-sonnet-4-5"),
-        "vision_model": "claude-haiku-4-5",
+        "default_model": "claude-haiku-5-5",
+        "fallbacks": ("claude-haiku-5-5", "claude-haiku-4-5"),
+        "vision_model": "claude-haiku-5-5",
         "capabilities": ["json", "vision"],
     },
     "DEEPSEEK": {
@@ -117,9 +116,9 @@ PROVIDER_CATALOG: dict[str, dict] = {
     "OPENROUTER": {
         "label": "OpenRouter",
         "base_url": "https://openrouter.ai/api/v1",
-        "default_model": "google/gemini-2.5-flash",
-        "fallbacks": ("google/gemini-2.5-flash", "openai/gpt-4o-mini", "meta-llama/llama-3.3-70b-instruct"),
-        "vision_model": "google/gemini-2.5-flash",
+        "default_model": "openai/gpt-4o-mini",
+        "fallbacks": ("openai/gpt-4o-mini", "google/gemini-helium"),
+        "vision_model": "openai/gpt-4o-mini",
         "capabilities": ["json", "vision"],
     },
     "CUSTOM": {
@@ -189,6 +188,49 @@ def _clean_model_name(raw: str, provider: str, capability: str = "json") -> str:
     return m
 
 
+def _cached_dead(provider: str, model: str) -> str:
+    return f"ai-dead:{provider}:{re.sub(r'[^A-Za-z0-9._-]', '_', model)}"
+
+
+_NOT_CHAT = ("embed", "whisper", "tts", "audio", "image", "guard", "moderation", "safeguard", "rerank", "speech", "orpheus", "realtime", "video", "ocr")
+_FAST_FIRST = ("haiku", "flash", "mini", "small", "lite", "gpt-oss-120b", "fast")
+
+
+def _discover_models(provider: str, base: str, headers: dict) -> list[str]:
+    """Provayder eski modellarini o'chirib yuborsa, hozir bor modellarni o'zidan so'raymiz (tezkor/arzoni birinchi)."""
+    try:
+        res = requests.get(f"{base}/models", headers=headers, timeout=6)
+        rows = (res.json() or {}).get("data") or [] if res.status_code < 400 else []
+        ids = [str(r.get("id") or "") for r in rows if isinstance(r, dict)]
+    except Exception:
+        return []
+    ids = [i for i in ids if i and not any(w in i.lower() for w in _NOT_CHAT)]
+    return sorted(ids, key=lambda i: next((n for n, w in enumerate(_FAST_FIRST) if w in i.lower()), 99))[:2]
+
+
+def _models_to_try(provider: str, base: str, headers: dict, models: list[str]):
+    """Ma'lum modellar, ular yo'q bo'lib chiqsa provayderning hozirgi modellari. O'chirilgan model 6 soat qayta so'ralmaydi."""
+    models = list(dict.fromkeys(m for m in models if m))
+    for m in models:
+        if not cache.get(_cached_dead(provider, m)):
+            yield m
+    if models and all(cache.get(_cached_dead(provider, m)) for m in models):
+        yield from (m for m in _discover_models(provider, base, headers) if m not in models)
+
+
+def _note_model_error(provider: str, model: str, res) -> None:
+    low = res.text.lower()
+    if "model" in low and (res.status_code == 404 or (res.status_code == 400 and any(
+        w in low for w in ("decommission", "not found", "does not exist", "not_found", "deprecated", "invalid model")
+    ))):
+        cache.set(_cached_dead(provider, model), 1, 6 * 3600)
+
+
+def _key_is_unusable(res) -> bool:
+    """Kalitning o'zi yaroqsiz yoki puli tugagan: boshqa modelni sinash vaqtni behuda ketkazadi."""
+    return res.status_code in (401, 402, 403) or "insufficient_quota" in res.text
+
+
 def _next_rr_index(bucket_key: str, size: int) -> int:
     """Thread-safe + cache atomic Round-Robin indeksi (bir vaqtda kelgan so'rovlar ham teng bo'linadi)."""
     if size <= 1:
@@ -229,6 +271,12 @@ def _env_gemini_entries() -> list[KeyEntry]:
 
 
 def get_candidate_keys(capability: str = "json", *, advance_rr: bool = True) -> list[KeyEntry]:
+    """Tayyor kalitlar. Hammasi tanaffusda bo'lsa ham AI o'chib qolmaydi: tanaffusi eng tez tugaydiganidan sinab ko'riladi."""
+    ready = _candidate_keys(capability, advance_rr=advance_rr)
+    return ready or _candidate_keys(capability, advance_rr=False, include_cooling=True)
+
+
+def _candidate_keys(capability: str, *, advance_rr: bool, include_cooling: bool = False) -> list[KeyEntry]:
     """
     Hozir ishlashga tayyor (faol, cooldown'da emas, kunlik limiti tugamagan) kalitlar ro'yxati.
     Priority bo'yicha guruhlanadi; bir xil priority'dagi BARCHA kalitlar (Gemini, Groq, OpenAI,
@@ -246,8 +294,8 @@ def get_candidate_keys(capability: str = "json", *, advance_rr: bool = True) -> 
 
         qs = (
             AIProviderKey.objects.filter(is_active=True, provider__in=allowed)
-            .filter(Q(cooldown_until__isnull=True) | Q(cooldown_until__lte=now))
-            .order_by("priority", "id")
+            .filter(Q() if include_cooling else Q(cooldown_until__isnull=True) | Q(cooldown_until__lte=now))
+            .order_by("cooldown_until" if include_cooling else "priority", "id")
         )
         for obj in qs:
             used_today = obj.today_requests if obj.today_date == today else 0
@@ -348,7 +396,7 @@ def record_failure(entry: KeyEntry, exc: Exception) -> None:
 
         msg = f"{type(exc).__name__}: {str(exc)}"[:290]
         low = msg.lower()
-        if any(w in low for w in ("401", "403", "invalid_api_key", "api_key_invalid", "authentication", "billing", "insufficient")):
+        if any(w in low for w in ("401", "402", "403", "invalid_api_key", "api_key_invalid", "authentication", "billing", "insufficient")):
             cooldown_sec = 600  # 10 daqiqa
         elif any(w in low for w in ("429", "rate", "quota", "resource_exhausted", "503", "overloaded", "unavailable")):
             cooldown_sec = 60  # 1 daqiqa
@@ -398,7 +446,6 @@ def _call_anthropic_json(
     meta = PROVIDER_CATALOG["ANTHROPIC"]
     base = (entry.base_url or meta["base_url"]).rstrip("/")
     primary = _clean_model_name(entry.model_name, "ANTHROPIC", capability)
-    models_to_try = list(dict.fromkeys([primary, *meta["fallbacks"]]))
     headers = {
         "x-api-key": entry.api_key,
         "anthropic-version": "2023-06-01",
@@ -430,18 +477,18 @@ def _call_anthropic_json(
         user_content = str(input_payload)
 
     last_err: Exception | None = None
-    for model_name in models_to_try:
+    for model_name in _models_to_try("ANTHROPIC", base, headers, [primary, *meta["fallbacks"]]):
         body = {
             "model": model_name,
-            "max_tokens": 2048,
-            "temperature": 0.1,
+            "max_tokens": 4096,
             "system": sys_text,
             "messages": [{"role": "user", "content": user_content}],
         }
         res = requests.post(f"{base}/messages", headers=headers, json=body, timeout=max(3.0, timeout_ms / 1000.0))
-        if res.status_code in (401, 403):
+        if _key_is_unusable(res):
             raise RuntimeError(f"HTTP {res.status_code}: {res.text[:220]}")
         if res.status_code >= 400:
+            _note_model_error("ANTHROPIC", model_name, res)
             last_err = RuntimeError(f"HTTP {res.status_code}: {res.text[:220]}")
             logger.warning("Anthropic model %s failed (%s), trying fallback", model_name, res.status_code)
             continue
@@ -468,7 +515,6 @@ def _call_openai_compat_json(
     if capability == "vision" and meta.get("vision_model"):
         fallback_models.append(meta["vision_model"])
     fallback_models.extend(meta.get("fallbacks") or ())
-    models_to_try = list(dict.fromkeys(m for m in fallback_models if m))
 
     headers = {
         "Authorization": f"Bearer {entry.api_key}",
@@ -503,7 +549,7 @@ def _call_openai_compat_json(
         user_content = str(input_payload)
 
     last_err: Exception | None = None
-    for model_name in models_to_try:
+    for model_name in _models_to_try(entry.provider, base, headers, fallback_models):
         for use_json_mode in (True, False):
             body = {
                 "model": model_name,
@@ -521,12 +567,13 @@ def _call_openai_compat_json(
                 json=body,
                 timeout=max(3.0, timeout_ms / 1000.0),
             )
-            if res.status_code in (401, 403):
+            if _key_is_unusable(res):
                 raise RuntimeError(f"HTTP {res.status_code}: {res.text[:220]}")
             if res.status_code == 400 and use_json_mode and "response_format" in res.text.lower():
                 # Ba'zi custom/openrouter modellarda response_format yo'q — oddiy rejimda qayta urinamiz
                 continue
             if res.status_code >= 400:
+                _note_model_error(entry.provider, model_name, res)
                 last_err = RuntimeError(f"HTTP {res.status_code}: {res.text[:220]}")
                 logger.warning("%s model %s failed (%s), trying fallback model", entry.provider, model_name, res.status_code)
                 break
@@ -705,7 +752,11 @@ def execute_transcribe_with_pool(
                     f"{base}/audio/transcriptions",
                     headers={"Authorization": f"Bearer {entry.api_key}"},
                     files={"file": (f"voice.{ext}", audio_bytes, clean_mime)},
-                    data={"model": whisper_model, "prompt": "O'zbekcha va ruscha savdo buyrug'i: non, shakar, kola, kilo, dona, nasiya."},
+                    data={
+                        "model": whisper_model,
+                        "prompt": "O'zbekcha va ruscha savdo buyrug'i: non, shakar, kola, kilo, dona, nasiya.",
+                        **({"language": "uz"} if entry.provider == "GROQ" else {}),
+                    },
                     timeout=max(3.0, min(timeout_ms, left_ms) / 1000.0),
                 )
                 if res.status_code >= 400:

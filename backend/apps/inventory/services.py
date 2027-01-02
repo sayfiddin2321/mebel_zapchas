@@ -3,6 +3,7 @@ from decimal import Decimal
 from django.db import transaction
 from django.db.models import F
 
+from apps.common.models import lock_shop
 from apps.audit.models import log_audit
 from apps.common.exceptions import BusinessError
 from apps.common.utils import MONEY, QTY, parse_client_datetime, to_decimal
@@ -55,6 +56,7 @@ def refresh_usd_prices(product, *keys) -> list[str]:
 @transaction.atomic
 def reprice_usd_products(*, shop, user) -> int:
     """Do'kon dollar kursi o'zgarganda barcha USD mahsulotlarning UZS narxlarini avtomatik yangilaydi."""
+    lock_shop(shop.pk)
     rate = Decimal(str(shop.usd_rate or 0))
     if rate <= 0:
         raise BusinessError("Dollar kursi 0 dan katta bo'lishi kerak.")
@@ -119,6 +121,7 @@ def create_stock_in(
     paid_amount=None: to'lov yuritilmaydi (kassa va ta'minotchi qarziga tegmaydi).
     Aks holda to'langani kassadan chiqadi, qolgani ta'minotchiga qarz bo'ladi.
     """
+    lock_shop(shop.pk)
     from apps.sales.services import record_cash
 
     if not items:
@@ -184,6 +187,7 @@ def _change_supplier_balance(supplier, delta):
 
 @transaction.atomic
 def pay_supplier(*, supplier, user, amount, payment_method="CASH", note="") -> SupplierPayment:
+    lock_shop(supplier.shop_id)
     from apps.sales.services import check_method, record_cash
 
     supplier = Supplier.objects.select_for_update().get(pk=supplier.pk)
@@ -208,6 +212,7 @@ def return_to_supplier(*, supplier, user, items, refund_amount=0, refund_method=
     Tovar ombordan chiqadi. refund_amount pul bo'lib kassaga qaytadi, qolgani ta'minotchiga qarzimizdan ayriladi.
     Qarz yetmasa balans manfiy bo'ladi: ta'minotchi bizdan qarzdor, keyingi kirimda hisobga olinadi.
     """
+    lock_shop(supplier.shop_id)
     from apps.sales.services import check_method, record_cash
 
     supplier = Supplier.objects.select_for_update().get(pk=supplier.pk)
@@ -264,6 +269,7 @@ def return_to_supplier(*, supplier, user, items, refund_amount=0, refund_method=
 
 @transaction.atomic
 def count_product(*, product, user, actual_qty, note="") -> InventoryCount:
+    lock_shop(product.shop_id)
     product = Product.objects.select_for_update().get(pk=product.pk)
     actual = to_decimal(actual_qty, "Haqiqiy qoldiq", minimum=0, quant=QTY)
     diff = actual - product.stock_qty
@@ -285,6 +291,7 @@ def count_product(*, product, user, actual_qty, note="") -> InventoryCount:
 
 @transaction.atomic
 def write_off(*, product, user, quantity, unit=None, note="") -> StockMovement:
+    lock_shop(product.shop_id)
     product = Product.objects.select_for_update().get(pk=product.pk)
     unit = unit or product.base_unit
     qty = to_decimal(quantity, "Miqdor", positive=True, quant=QTY)

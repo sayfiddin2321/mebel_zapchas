@@ -39,6 +39,8 @@ _CYR_MAP = {
     "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "x", "ц": "ts",
     "ч": "ch", "ш": "sh", "щ": "sh", "ъ": "", "ы": "i", "ь": "", "э": "e", "ю": "yu",
     "я": "ya", "ў": "o", "қ": "q", "ғ": "g", "ҳ": "h",
+    # Ba'zi AI o'zbekcha gapni turkcha harflar bilan yozadi: "üç yüz gram şeker"
+    "ü": "u", "ö": "o", "ş": "sh", "ç": "ch", "ğ": "g", "ı": "i",
 }
 
 _UNIT_ALIASES = {
@@ -60,6 +62,7 @@ _WORD_NUMBERS = {
     "yigirma": 20, "yigirmata": 20, "dvadsat": 20, "ottiz": 30, "ottizta": 30, "tridsat": 30, "qirq": 40, "qirqta": 40,
     "ellik": 50, "ellikta": 50, "pyatdesyat": 50, "oltmish": 60, "yetmish": 70, "sakson": 80, "toqson": 90,
     "yuz": 100, "yuzta": 100, "sto": 100,
+    "iki": 2, "dort": 4, "alti": 6, "yedi": 7, "sekiz": 8, "dokuz": 9, "yirmi": 20, "otuz": 30, "elli": 50,
 }
 _WORD_NUMBERS = {k: Decimal(v) for k, v in _WORD_NUMBERS.items()}
 
@@ -82,6 +85,41 @@ def _read_number(tokens: list[str], i: int) -> tuple[Decimal | None, int]:
         last = val
         i += 1
     return total, i
+
+
+_KG_WORDS = {t for t, u in _UNIT_ALIASES.items() if u == "kg"}
+_GRAM_WORDS = {t for t, u in _UNIT_ALIASES.items() if u == "gr"} | {"grammi", "gramli", "grammli"}
+_MONEY_WORDS = {"ming", "minglik", "mingga", "mingli", "tis", "tisyach", "som", "somlik", "somga"}
+
+
+def _read_weight(tokens: list[str], i: int) -> tuple[Decimal | None, int]:
+    """
+    Oddiy tarozidan o'qilgan og'irlik, kg da: "bir kilo uch yuz gramm", "1 kg 350", "ikki kilo sakkiz yuz",
+    "bir butun uch yuz ellik", "uch yuz ellik gramm". Og'irlik bo'lmasa (None, i).
+    """
+    kg, after = _read_number(tokens, i)
+    if kg is None or after >= len(tokens):
+        return None, i
+    word = tokens[after]
+    if word in _GRAM_WORDS:
+        return kg / 1000, after + 1
+    if word == "butun":
+        part, end = _read_number(tokens, after + 1)
+        if part is None or part != part.to_integral_value() or not 0 < part < 1000:
+            return None, i
+        kg += part / (1000 if part >= 100 else 100 if part >= 10 else 10)
+        return kg, end + (end < len(tokens) and tokens[end] in _KG_WORDS)
+    if word not in _KG_WORDS:
+        return None, i
+    grams, end = _read_number(tokens, after + 1)
+    unit = tokens[end] if end < len(tokens) else ""
+    if grams is not None and grams < 1000:
+        if unit in _GRAM_WORDS:
+            return kg + grams / 1000, end + 1
+        # "ikki kilo sakkiz yuz": gramm so'zi aytilmaydi. Pul yoki boshqa birlik bo'lsa bu og'irlik emas
+        if grams >= 50 and grams % 50 == 0 and kg == kg.to_integral_value() and unit not in _UNIT_ALIASES and unit not in _MONEY_WORDS:
+            return kg + grams / 1000, end
+    return kg, after + 1
 
 
 def _norm(text: str) -> str:
@@ -322,6 +360,7 @@ def _local_parse_sale_text(text: str, products: ProductIndex, customers: list[Cu
                 customer_query = re.sub(r"(ga|ka|qa)$", "", pnorm).strip()
                 continue
         # Miqdor + birlik + nom: "2.5 kg shakar", "20 minglik shakar", "mmm 3 ta non"
+        pnorm = re.sub(r"\b(\d+(?:[.,]\d+)?)(kg|kilo|gr|gramm?)\b", r"\1 \2", pnorm)
         tokens = [t for t in pnorm.split() if t not in _FILLER_WORDS and not re.fullmatch(r"([mhxaeou])\1{1,}", t)]
         if not tokens:
             continue
@@ -340,6 +379,10 @@ def _local_parse_sale_text(text: str, products: ProductIndex, customers: list[Cu
         i = 0
         while i < len(tokens):
             tok = tokens[i]
+            weight, end = (None, i) if qty_said else _read_weight(tokens, i)
+            if weight:
+                qty, qty_said, unit, i = weight, True, "kg", end
+                continue
             number, after = _read_number(tokens, i)
             nxt = tokens[after] if after < len(tokens) else ""
             if number and nxt in ("minglik", "mingga", "mingli", "ming", "tis", "tisyach"):
@@ -442,6 +485,16 @@ def _resolve_sale_items_deterministic(shop, parsed: dict, products: ProductIndex
                 if others:
                     confidence = others[0][1]
                     found = [(product, confidence), *others]
+            # Kassir "petlya" degan, AI esa "Petlya GTV" deb aniqlashtirgan: teng mos tovarlar kassirga tanlov bo'ladi
+            added = [t for t in _tokens(query) if not t[0].isdigit() and t != "l" and not any(products._similar(t, w) for w in said)]
+            if added and not guessed:
+                plain = " ".join(t for t in _tokens(query) if t not in added)
+                same = products.search(plain, 50) if re.search(r"[a-z]{2}", plain) else []
+                own = next((sc for p, sc in same if p.pk == product.pk), 0)
+                others = [f for f in same if f[0].pk != product.pk and f[1] >= own - 0.05][:4] if own else []
+                confidence = min(confidence, 0.8 if not own else max(MATCH_MIN, others[0][1] - 0.01) if others else confidence)
+                if others:
+                    found = [(product, confidence), *others]
         if not product:
             if query:
                 unmatched.append({"query": query, "quantity": float(qty), "unit": req_unit})
@@ -463,6 +516,11 @@ def _resolve_sale_items_deterministic(shop, parsed: dict, products: ProductIndex
                     multiplier = conv.multiplier_to_base
                     sell_price_override = conv.sell_price_override
                     break
+            else:
+                if req_unit in ("kg", "gr"):
+                    # "Un 400 gramm" donalab sotiladi: 0.4 dona emas, kassir sonini tekshiradi
+                    qty = qty if req_unit == "kg" and qty == qty.to_integral_value() else Decimal("1")
+                    confidence = min(confidence, 0.8)
 
         if sell_price_override is not None:
             unit_price = _round2(sell_price_override)
@@ -611,12 +669,15 @@ def quick_sale_command(shop, text: str) -> dict | None:
     return {**result, "transcript": text, "engine": "local"}
 
 
-def transcribe_audio(audio_bytes: bytes, audio_mime: str = "audio/webm") -> str:
+def transcribe_audio(audio_bytes: bytes, audio_mime: str = "audio/webm", only_gemini: bool = False) -> str:
     """
+    only_gemini: birinchi AI gapni tushunmaganda ikkinchi marta Gemini eshitadi.
     Ovozni faqat matnga aylantiradi. Tovarlar ro'yxati ATAYLAB berilmaydi: AI uni ko'rsa, "oxirgisini olib tashla"
     kabi gapni ham katalogdagi biror tovar deb "eshitadi".
     """
-    if not has_gemini_key():
+    from apps.ai_assistant.key_pool import has_any_ai_key
+
+    if not has_any_ai_key("audio"):
         raise BusinessError("Ovozli buyruq uchun serverda AI kaliti sozlanmagan. Matn yozing.")
     instruction = (
         "Sen o'zbek tilidagi nutqni matnga aylantirasan. Gapiruvchi do'kon kassiri, ruscha so'zlar ham aralashadi.\n"
@@ -632,7 +693,7 @@ def transcribe_audio(audio_bytes: bytes, audio_mime: str = "audio/webm") -> str:
         from apps.ai_assistant.key_pool import execute_transcribe_with_pool, get_candidate_keys
 
         cands = get_candidate_keys("audio")
-        if cands and cands[0].provider != "GEMINI":
+        if cands and cands[0].provider != "GEMINI" and not only_gemini:
             raw_transcript = execute_transcribe_with_pool(
                 audio_bytes, clean_mime, instruction, timeout_ms=14_000, total_ms=22_000
             )
@@ -654,7 +715,7 @@ def transcribe_audio(audio_bytes: bytes, audio_mime: str = "audio/webm") -> str:
                 raw_transcript = str(ans.get("transcript") or "")
             except Exception:
                 # Agar Gemini band bo'lsa, Groq/OpenAI Whisper zaxira kalitlari orqali matnga aylantiramiz
-                if any(c.provider != "GEMINI" for c in cands):
+                if not only_gemini and any(c.provider != "GEMINI" for c in cands):
                     raw_transcript = execute_transcribe_with_pool(
                         audio_bytes, clean_mime, instruction, timeout_ms=14_000, total_ms=22_000
                     )
@@ -1174,6 +1235,43 @@ def generate_daily_insights(shop, user) -> dict:
     }
 
 
+def question_period(question: str, today):
+    """Savolning o'zida aytilgan davr: 'kecha', 'shu hafta', 'o'tgan oy'... Aytilmagan bo'lsa None."""
+    q = _norm(question)
+    last = bool(re.search(r"\bo ?tgan (hafta|oy)", q))
+    this = bool(re.search(r"\b(shu|bu)\b", q))
+    if re.search(r"\bhafta", q):
+        monday = today - timedelta(days=today.weekday())
+        if last:
+            return monday - timedelta(days=7), monday - timedelta(days=1)
+        return (monday if this else today - timedelta(days=6)), today
+    if last:
+        end = today.replace(day=1) - timedelta(days=1)
+        return end.replace(day=1), end
+    if re.search(r"\b(shu|bu) oy", q):
+        return today.replace(day=1), today
+    if re.search(r"\b(oxirgi|bir|songgi) oy\b", q):
+        return today - timedelta(days=29), today
+    if re.search(r"\b(shu|bu) yil", q):
+        return today.replace(month=1, day=1), today
+    if re.search(r"\bkecha(gi|ning|dan)?\b", q):
+        return today - timedelta(days=1), today - timedelta(days=1)
+    if re.search(r"\bbugun", q):
+        return today, today
+    return None
+
+
+def use_ai_quota(shop) -> bool:
+    """Do'konning kunlik AI chegarasidan bitta so'rov oladi (ilova va Telegram uchun umumiy)."""
+    key = f"ai-used:{shop.id}:{timezone.localdate()}"
+    cache.add(key, 0, 26 * 3600)
+    try:
+        used = cache.incr(key)
+    except ValueError:
+        used = 1
+    return used <= settings.AI_DAILY_LIMIT_PER_SHOP
+
+
 def answer_report_question(
     shop,
     user,
@@ -1195,6 +1293,10 @@ def answer_report_question(
     end = end_date or today
     if not question.strip() and not audio_bytes:
         raise BusinessError("Savol yozing yoki ovoz bilan ayting.")
+    if audio_bytes and not question.strip():
+        question = transcribe_audio(audio_bytes, audio_mime)
+    # "Kecha", "shu hafta" deb so'ralsa hisob ham shu davr uchun olinadi
+    start, end = question_period(question, today) or (start, end)
 
     totals = period_totals(shop, start, end)
     can_profit = user_can(user, "can_view_reports")
@@ -1269,7 +1371,7 @@ def answer_report_question(
                 "Sen SavdoPOS do'kon egasining moliyaviy AI tahlilchisisan. "
                 "O'zbek tilida qisqa, tushunarli va aniq javob ber (3-6 qator). "
                 "QAT'IY QOIDA: FAQAT quyidagi JSON dagi HAQIQIY raqamlardan foydalan, hech qachon taxminiy raqam yozma! "
-                "Agar audio yuborilsa, 'mmm, xmm, aaa, haligi' kabi so'zlarni olib tashlab toza savolni 'question' ga yoz."
+                "Savol javobi JSON da bo'lmasa, shuni ochiq ayt. Pulni '1 250 000 so'm' ko'rinishida yoz."
             )
             prompt = f"DAVR HISOBOTI (100% HAQIQIY RAQAMLAR):\n{json.dumps(facts, ensure_ascii=False)}\n"
             if q_text:
@@ -1282,10 +1384,6 @@ def answer_report_question(
                 },
                 "required": ["answer"],
             }
-            if audio_bytes:
-                q_text = transcribe_audio(audio_bytes, audio_mime)
-                if q_text:
-                    prompt += f"\nSAVOL: {q_text}"
             fast_model = getattr(settings, "GEMINI_FAST_MODEL", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite"
             out = _call_gemini_json(prompt, schema, system_instruction=sys_inst, thinking_level="minimal", model=fast_model)
             if out.get("answer"):

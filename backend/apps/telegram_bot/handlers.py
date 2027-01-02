@@ -8,7 +8,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from apps.accounts.models import User
-from apps.ai_assistant.services import answer_report_question
+from apps.ai_assistant.services import answer_report_question, use_ai_quota
 from apps.inventory.models import Product
 from apps.telegram_bot.client import (
     download_file,
@@ -49,7 +49,7 @@ def _find_shop_by_chat(chat_id: str) -> ShopTelegramSettings | None:
     cid = str(chat_id).strip()
     if not cid:
         return None
-    for row in ShopTelegramSettings.objects.select_related("shop").filter(Q(chat_id__contains=cid), is_enabled=True):
+    for row in ShopTelegramSettings.objects.select_related("shop").filter(Q(chat_id__contains=cid), is_enabled=True, shop__is_active=True):
         if cid in row.parsed_chat_ids():
             return row
     return None
@@ -62,6 +62,21 @@ def _is_admin_chat(chat_id: str, cfg: TelegramBotSettings | None = None) -> bool
 def _reply(chat_id: str, text: str, reply_markup: dict | None = None, token: str | None = None) -> str:
     send_message(chat_id, text, reply_markup=reply_markup, token=token)
     return text
+
+
+def _broadcast(chats: list[str], send) -> bool:
+    """
+    Har bir chatga alohida yuboradi. Bittasi botni bloklagan bo'lsa qolganlari olaveradi va
+    "yuborildi" belgisi qo'yiladi, aks holda hisobot har daqiqada qayta-qayta kelardi.
+    """
+    sent = 0
+    for cid in chats:
+        try:
+            send(cid)
+            sent += 1
+        except Exception as exc:
+            logger.warning("Telegram chat %s ga yuborilmadi: %s", cid, exc)
+    return sent > 0
 
 
 def handle_update(update: dict, *, token: str | None = None) -> str | None:
@@ -202,6 +217,11 @@ def handle_update(update: dict, *, token: str | None = None) -> str | None:
     if not owner:
         return _reply(chat_id, "❌ Do'kon egasi topilmadi.", reply_markup=SHOP_KEYBOARD, token=tok)
 
+    if not text and not (voice and voice.get("file_id")):
+        return None
+    if not use_ai_quota(shop):
+        return _reply(chat_id, "ℹ️ Bugungi AI so'rovlari tugadi. Tugmalardagi hisobotlar ishlayveradi.", reply_markup=SHOP_KEYBOARD, token=tok)
+
     audio_bytes = None
     audio_mime = "audio/ogg"
     if voice and voice.get("file_id"):
@@ -209,8 +229,6 @@ def handle_update(update: dict, *, token: str | None = None) -> str | None:
             audio_bytes, audio_mime = download_file(voice["file_id"], token=tok)
         except Exception as exc:
             return _reply(chat_id, f"❌ Ovozni yuklab bo'lmadi: {esc(exc)}", reply_markup=SHOP_KEYBOARD, token=tok)
-    elif not text:
-        return None
 
     try:
         res = answer_report_question(
@@ -255,11 +273,10 @@ def run_scheduled_tasks(*, force_shop_reports: bool = False, force_admin: bool =
         if sc.daily_report_enabled and (force_shop_reports or (hour >= sc.daily_report_hour and sc.last_daily_report_date != today)):
             try:
                 report_text = build_shop_daily_report(sc.shop, today)
-                for cid in chats:
-                    send_message(cid, report_text, reply_markup=SHOP_KEYBOARD, token=tok)
-                sc.last_daily_report_date = today
-                sc.save(update_fields=["last_daily_report_date"])
-                stats["shop_reports_sent"] += 1
+                if _broadcast(chats, lambda cid: send_message(cid, report_text, reply_markup=SHOP_KEYBOARD, token=tok)):
+                    sc.last_daily_report_date = today
+                    sc.save(update_fields=["last_daily_report_date"])
+                    stats["shop_reports_sent"] += 1
             except Exception as exc:
                 logger.warning("Scheduled shop report failed for %s: %s", sc.shop_id, exc)
 
@@ -282,11 +299,10 @@ def run_scheduled_tasks(*, force_shop_reports: bool = False, force_admin: bool =
                         tag = "🔴 MUDDATI O'TGAN" if p.expiry_date < today else p.expiry_date.strftime("%d.%m.%Y")
                         lines.append(f"{idx}. <b>{esc(p.name)}</b> — {p.stock_qty:g} {esc(unit)} ({tag})")
                     text = "\n".join(lines)
-                    for cid in chats:
-                        send_message(cid, text, reply_markup=SHOP_KEYBOARD, token=tok)
-                    sc.last_expiry_alert_date = today
-                    sc.save(update_fields=["last_expiry_alert_date"])
-                    stats["expiry_alerts_sent"] += 1
+                    if _broadcast(chats, lambda cid: send_message(cid, text, reply_markup=SHOP_KEYBOARD, token=tok)):
+                        sc.last_expiry_alert_date = today
+                        sc.save(update_fields=["last_expiry_alert_date"])
+                        stats["expiry_alerts_sent"] += 1
                 except Exception as exc:
                     logger.warning("Expiry alert failed for %s: %s", sc.shop_id, exc)
 
@@ -295,28 +311,21 @@ def run_scheduled_tasks(*, force_shop_reports: bool = False, force_admin: bool =
     if admin_chats and (force_admin or (hour >= cfg.admin_morning_hour and cfg.last_admin_summary_date != today)):
         try:
             summary_text = build_admin_morning_summary()
-            for cid in admin_chats:
-                send_message(cid, summary_text, reply_markup=ADMIN_KEYBOARD, token=tok)
-            cfg.last_admin_summary_date = today
-            cfg.save(update_fields=["last_admin_summary_date"])
-            stats["admin_summary_sent"] += 1
+            if _broadcast(admin_chats, lambda cid: send_message(cid, summary_text, reply_markup=ADMIN_KEYBOARD, token=tok)):
+                cfg.last_admin_summary_date = today
+                cfg.save(update_fields=["last_admin_summary_date"])
+                stats["admin_summary_sent"] += 1
         except Exception as exc:
             logger.warning("Admin morning summary failed: %s", exc)
 
     if admin_chats and cfg.send_daily_backup and (force_admin or (hour >= cfg.admin_morning_hour and cfg.last_backup_date != today)):
         try:
             fname, raw = build_database_backup_bytes()
-            for cid in admin_chats:
-                send_document(
-                    cid,
-                    fname,
-                    raw,
-                    caption=f"💾 <b>SavdoPOS Kunlik Avtomatik Zaxira</b> ({today.strftime('%d.%m.%Y')})",
-                    token=tok,
-                )
-            cfg.last_backup_date = today
-            cfg.save(update_fields=["last_backup_date"])
-            stats["backup_sent"] += 1
+            caption = f"💾 <b>SavdoPOS Kunlik Avtomatik Zaxira</b> ({today.strftime('%d.%m.%Y')})"
+            if _broadcast(admin_chats, lambda cid: send_document(cid, fname, raw, caption=caption, token=tok)):
+                cfg.last_backup_date = today
+                cfg.save(update_fields=["last_backup_date"])
+                stats["backup_sent"] += 1
         except Exception as exc:
             logger.warning("Admin daily backup failed: %s", exc)
 

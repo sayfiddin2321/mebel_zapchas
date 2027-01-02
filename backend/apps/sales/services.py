@@ -9,6 +9,7 @@ from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 
+from apps.common.models import lock_shop
 from apps.audit.models import log_audit
 from apps.common.exceptions import BusinessError
 from apps.common.permissions import user_can
@@ -138,6 +139,7 @@ def create_sale(
     offline=True: savdo allaqachon do'konda bo'lib o'tgan, shuning uchun qoldiq yetmasa ham
     qabul qilinadi va audit jurnaliga ogohlantirish yoziladi.
     """
+    lock_shop(shop.pk)
     if not items:
         raise BusinessError("Kamida bitta mahsulot qo'shing.")
     if payment_type not in dict(Sale.PAYMENT_TYPE_CHOICES):
@@ -299,6 +301,7 @@ def create_return(*, sale, user, items=None, reason="", refund_method=None, clie
     items: [{"sale_item": id, "quantity": ...}] yoki None (qolgan hammasi).
     Qaytarilgan summa avval nasiya qarzini kamaytiradi, ortgani mijozga qaytariladi.
     """
+    lock_shop(sale.shop_id)
     sale = Sale.objects.select_for_update().get(pk=sale.pk)
     if sale.is_returned:
         raise BusinessError("Bu savdo allaqachon to'liq qaytarilgan.")
@@ -380,6 +383,7 @@ def create_return(*, sale, user, items=None, reason="", refund_method=None, clie
 
 @transaction.atomic
 def create_expense(*, shop, user, category, amount, payment_method="CASH", note="", occurred_at=None, client_uuid=None):
+    lock_shop(shop.pk)
     if category not in dict(Expense.CATEGORY_CHOICES):
         raise BusinessError("Xarajat turi noto'g'ri.")
     extra = {"client_uuid": client_uuid} if client_uuid else {}
@@ -410,6 +414,7 @@ def create_expense(*, shop, user, category, amount, payment_method="CASH", note=
 
 @transaction.atomic
 def create_manual_cash(*, shop, user, direction, amount, payment_method="CASH", note="", occurred_at=None):
+    lock_shop(shop.pk)
     if direction not in ("IN", "OUT"):
         raise BusinessError("Yo'nalish noto'g'ri.")
     tx = record_cash(
@@ -452,6 +457,7 @@ def shift_cash_totals(shift: CashShift, until=None) -> dict:
 
 @transaction.atomic
 def open_shift(*, shop, user, opening_cash=0, opened_at=None, client_uuid=None) -> CashShift:
+    lock_shop(shop.pk)
     if CashShift.objects.filter(shop=shop, user=user, closed_at__isnull=True, is_deleted=False).exists():
         raise BusinessError("Sizda ochiq smena bor. Avval uni yoping.")
     extra = {"client_uuid": client_uuid} if client_uuid else {}
@@ -463,6 +469,7 @@ def open_shift(*, shop, user, opening_cash=0, opened_at=None, client_uuid=None) 
 
 @transaction.atomic
 def close_shift(*, shift: CashShift, user, counted_cash, note="", closed_at=None) -> CashShift:
+    lock_shop(shift.shop_id)
     shift = CashShift.objects.select_for_update().get(pk=shift.pk)
     if shift.closed_at:
         raise BusinessError("Smena allaqachon yopilgan.")
@@ -496,6 +503,7 @@ def create_quote(
     client_uuid=None,
 ) -> Quote:
     """Smeta yoki ombor bronli Zakaz yaratadi."""
+    lock_shop(shop.pk)
     if not items:
         raise BusinessError("Kamida bitta mahsulot kiriting.")
     if customer and customer.shop_id != shop.id:
@@ -585,6 +593,7 @@ def create_quote(
 
 @transaction.atomic
 def cancel_quote(*, quote: Quote, user) -> Quote:
+    lock_shop(quote.shop_id)
     quote = Quote.objects.select_for_update().get(pk=quote.pk)
     if quote.status in ("CONVERTED", "CANCELLED"):
         raise BusinessError("Bu smeta allaqachon yopilgan yoki bekor qilingan.")
@@ -627,6 +636,7 @@ def convert_quote_to_sale(
     customer_address="",
 ) -> Sale:
     """Smeta yoki Bronni 1 bosishda haqiqiy Savdoga aylantiradi (bron bo'lsa qoldiqni qayta hisoblab yechadi)."""
+    lock_shop(quote.shop_id)
     quote = Quote.objects.select_for_update().get(pk=quote.pk)
     if quote.status in ("CONVERTED", "CANCELLED"):
         raise BusinessError("Bu smetani savdoga aylantirib bo'lmaydi.")

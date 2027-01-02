@@ -26,6 +26,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils.dateparse import parse_datetime
 
+from apps.common.models import lock_shop
 from apps.inventory import soliq
 from apps.inventory.barcodes import (
     barcode_variants, ean13_with_check, is_public_barcode, join_extra, normalize_barcode, split_extra,
@@ -350,6 +351,7 @@ def _plu_of(product: Product) -> str:
 @transaction.atomic
 def assign_scale_plus(shop) -> list[tuple[str, Product]]:
     """Kilogrammli tovarlarga doimiy tarozi raqami (PLU) beradi va saqlaydi: kassa yorliqni shu raqamdan taniydi."""
+    lock_shop(shop.pk)
     products = list(
         Product.objects.select_for_update(of=("self",))
         .filter(shop=shop, is_deleted=False, base_unit__short_name__iregex=r"^(kg|кг)$")

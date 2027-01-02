@@ -12,6 +12,7 @@ from rest_framework.views import APIView
 from apps.accounts.views import UserSerializer
 from apps.audit.models import log_audit
 from apps.common.exceptions import BusinessError
+from apps.common.models import lock_shop
 from apps.common.permissions import IsActiveShopMember, user_can
 from apps.hr.models import Attendance
 from apps.hr.views import AttendanceSerializer
@@ -85,12 +86,13 @@ class SyncPushView(APIView):
         except ValueError:
             return {**result, "status": "FAILED", "error": "client_uuid majburiy yoki noto'g'ri"}
 
-        # Idempotency: never apply the same offline operation twice!
-        existing = SyncOperationLog.objects.filter(shop=shop, client_uuid=op_uuid, status="APPLIED").first()
-        if existing and existing.entity_type == op_type and not op_type.endswith("_upsert"):
-            return {**result, "status": "ALREADY_APPLIED", "server_id": existing.server_id}
         try:
             with transaction.atomic():
+                # Avval qulf, keyin tekshiruv: telefon javobni kutmay qayta yuborsa ham savdo ikki marta yozilmaydi
+                lock_shop(shop.pk)
+                existing = SyncOperationLog.objects.filter(shop=shop, client_uuid=op_uuid, status="APPLIED").first()
+                if existing and existing.entity_type == op_type and not op_type.endswith("_upsert"):
+                    return {**result, "status": "ALREADY_APPLIED", "server_id": existing.server_id}
                 server_id = str(apply_operation(shop, user, op_type, op_uuid, op.get("payload") or {}))
                 SyncOperationLog.objects.update_or_create(
                     shop=shop,
@@ -192,6 +194,9 @@ class SyncPullView(APIView):
             sources["expenses"] = (ExpenseSerializer, scoped(Expense).filter(occurred_at__gte=history).select_related("created_by"))
 
         pages, next_version, has_more = {}, shop.sync_version, False
+        if since == shop.sync_version:
+            # Hech narsa o'zgarmagan: ko'p telefon tez-tez so'rasa ham baza band bo'lmaydi
+            sources = {}
         for name, (_, qs) in sources.items():
             rows = list(qs.filter(sync_version__gt=since).order_by("sync_version")[: PULL_PAGE_SIZE + 1])
             if len(rows) > PULL_PAGE_SIZE:
@@ -199,7 +204,13 @@ class SyncPullView(APIView):
                 next_version, has_more = min(next_version, rows[-1].sync_version), True
             pages[name] = rows
 
-        data = {name: [] for name in ("suppliers", "debts", "expenses")}
+        data = {
+            name: []
+            for name in (
+                "units", "categories", "products", "customers", "sales", "attendance", "shifts", "quotes",
+                "suppliers", "debts", "expenses",
+            )
+        }
         deleted = {}
         for name, rows in pages.items():
             if has_more:
@@ -207,7 +218,9 @@ class SyncPullView(APIView):
             data[name] = sources[name][0]([r for r in rows if not r.is_deleted], many=True, context={"request": request}).data
             deleted[name] = [str(r.client_uuid) for r in rows if r.is_deleted]
 
-        Shop.objects.filter(pk=shop.pk).update(last_synced_at=timezone.now())
+        now = timezone.now()
+        if not shop.last_synced_at or now - shop.last_synced_at > timedelta(minutes=1):
+            Shop.objects.filter(pk=shop.pk).update(last_synced_at=now)
         return Response(
             {
                 "shop": {
