@@ -1,7 +1,7 @@
 /** Bitta gapni yozib oladi va gap tugaganini o'zi sezadi: kassir faqat bir marta bosadi. */
 
 const STEP_MS = 50;
-const SILENCE_MS = 1400;
+const SILENCE_MS = 900;
 const MIN_VOICE_MS = 200;
 const NO_VOICE_MS = 8000;
 export const MAX_RECORD_SEC = 25;
@@ -49,7 +49,7 @@ export async function recordPhrase(opts: { onLevel: (level: number) => void; onD
   const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((m) => MediaRecorder.isTypeSupported(m));
   let rec: MediaRecorder;
   try {
-    rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    rec = new MediaRecorder(stream, { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: 32000 });
   } catch (err) {
     stream.getTracks().forEach((t) => t.stop());
     throw err;

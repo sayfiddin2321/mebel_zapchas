@@ -44,7 +44,7 @@ _CYR_MAP = {
 }
 
 _UNIT_ALIASES = {
-    "ta": "dona", "dona": "dona", "sht": "dona", "shtuk": "dona", "don": "dona", "d": "dona",
+    "ta": "dona", "dona": "dona", "sht": "dona", "shtuk": "dona", "don": "dona", "d": "dona", "tane": "dona",
     "kg": "kg", "kilo": "kg", "kilogram": "kg", "kilogramm": "kg", "gr": "gr", "gram": "gr", "gramm": "gr",
     "l": "litr", "litr": "litr", "lt": "litr",
     "m": "m", "metr": "m", "mtr": "m",
@@ -62,7 +62,7 @@ _WORD_NUMBERS = {
     "yigirma": 20, "yigirmata": 20, "dvadsat": 20, "ottiz": 30, "ottizta": 30, "tridsat": 30, "qirq": 40, "qirqta": 40,
     "ellik": 50, "ellikta": 50, "pyatdesyat": 50, "oltmish": 60, "yetmish": 70, "sakson": 80, "toqson": 90,
     "yuz": 100, "yuzta": 100, "sto": 100,
-    "iki": 2, "dort": 4, "alti": 6, "yedi": 7, "sekiz": 8, "dokuz": 9, "yirmi": 20, "otuz": 30, "elli": 50,
+    "iki": 2, "ikita": 2, "egirme": 20, "dort": 4, "alti": 6, "yedi": 7, "sekiz": 8, "dokuz": 9, "yirmi": 20, "otuz": 30, "elli": 50,
 }
 _WORD_NUMBERS = {k: Decimal(v) for k, v in _WORD_NUMBERS.items()}
 
@@ -123,7 +123,8 @@ def _read_weight(tokens: list[str], i: int) -> tuple[Decimal | None, int]:
 
 
 def _norm(text: str) -> str:
-    s = (text or "").lower().strip()
+    # Turkcha "İ" kichik harfga o'girilganda ustida alohida nuqta belgisi qoladi
+    s = (text or "").lower().replace("\u0307", "").strip()
     s = re.sub(r"(?<=\w)[-\u2013](?=\w)", " ", s)
     s = s.replace("o'", "o").replace("o‘", "o").replace("g'", "g").replace("g‘", "g")
     # Raqamlar ichidagi o'nlik nuqta/vergulni (2.5 yoki 2,5) saqlab qolamiz!
@@ -161,7 +162,7 @@ _FILLER_WORDS = {
     "aka", "uka", "opa", "singlim", "doim", "iltimos", "beringchi", "bervor", "bervoring",
     "davay", "davayte", "nu", "koroche", "vot", "tipa", "tak", "ladno", "da", "aga",
     "qilib", "qiling", "boladi", "bo", "shunaqa", "shunday", "yaxshi", "raxmat", "rahmat",
-    "qil", "ber", "qoy", "qosh", "sot", "kerak", "oldim", "olaman", "olsin", "salom", "assalomu", "alaykum", "hello", "privet", "zdravstvuyte",
+    "menga", "bizga", "bering", "berib", "yuboring", "qil", "ber", "qoy", "qosh", "sot", "kerak", "oldim", "olaman", "olsin", "salom", "assalomu", "alaykum", "hello", "privet", "zdravstvuyte",
 }
 
 
@@ -186,6 +187,7 @@ def _call_gemini_json(
     timeout_ms: int = 14_000,
     total_ms: int = 30_000,
     capability: str = "json",
+    fast_first: bool = False,
 ) -> dict:
     """
     Ko'p kalitli va ko'p provayderli (Gemini / OpenAI / Groq / OpenRouter) yuklama taqsimlagichi orqali chaqiruv.
@@ -201,11 +203,12 @@ def _call_gemini_json(
         model=model,
         timeout_ms=timeout_ms,
         total_ms=total_ms,
+        fast_first=fast_first,
     )
 
 
 # Og'zaki nomlar qadoqdagi yozuvdan farq qiladi
-_SPOKEN = {"kola": "cola", "koka": "coca", "fanda": "fanta", "pepsikola": "pepsi", "litr": "l", "litrli": "l", "l": "l"}
+_SPOKEN = {"sheker": "shakar", "seker": "shakar", "kola": "cola", "koka": "coca", "fanda": "fanta", "pepsikola": "pepsi", "litr": "l", "litrli": "l", "l": "l"}
 MATCH_MIN = 0.62
 
 
@@ -343,6 +346,8 @@ def _local_parse_sale_text(text: str, products: ProductIndex, customers: list[Cu
     cleaned = re.sub(r"\b\d+\s*(kun|kunga|hafta|oy|oyga)\b", ",", cleaned, flags=re.I)
     parts = [p.strip() for p in re.split(r"(?<!\d),|,(?!\d)|[;\n+]+|\s+(?:va|hamda|bilan|и)\s+", cleaned) if p.strip()]
 
+    parts = [piece for p in parts for piece in _split_spoken(p, products)]
+
     raw_items = []
     customer_query = ""
     for part in parts:
@@ -408,7 +413,9 @@ def _local_parse_sale_text(text: str, products: ProductIndex, customers: list[Cu
             if number is not None:
                 # Miqdor allaqachon aytilgan bo'lsa bu son nomning bir qismi: "bitta kola 1.5 litr"
                 if qty_said or (name_tokens and tok in _WORD_NUMBERS):
-                    name_tokens.extend(tokens[i:after])
+                    # "kola bir yarim litr": tovar nomida bu "1.5" deb yozilgan
+                    size = _UNIT_ALIASES.get(nxt) in _SIZE_UNITS
+                    name_tokens.extend([f"{number:g}"] if size else tokens[i:after])
                     i = after
                     if i < len(tokens) and tokens[i] in _UNIT_ALIASES:
                         name_tokens.append(tokens[i])
@@ -638,6 +645,61 @@ def _catalog_hints(shop, index: ProductIndex, text: str, limit: int = 300) -> li
     return [f"{p.name} ({p.base_unit.short_name})" for p in chosen]
 
 
+# "ta" bilan aytilgan sonlar doim miqdor: "ikkita", "beshta"
+_COUNT_WORDS = {w for w in _WORD_NUMBERS if w.endswith("ta")}
+_SIZE_UNITS = {"litr", "m"}
+
+
+def _quantity_end(tokens: list[str], i: int) -> int:
+    """i dan miqdor boshlansa uning oxiri, aks holda i. Hajm ("1.5 litr") va yalang'och son miqdor emas: nomda ham uchraydi."""
+    weight, end = _read_weight(tokens, i)
+    if weight:
+        return end
+    number, after = _read_number(tokens, i)
+    if not number:
+        return i
+    nxt = tokens[after] if after < len(tokens) else ""
+    if nxt in ("minglik", "mingga", "mingli") or (nxt in _UNIT_ALIASES and _UNIT_ALIASES[nxt] not in _SIZE_UNITS):
+        return after + 1
+    return after if tokens[after - 1] in _COUNT_WORDS else i
+
+
+def _split_spoken(part: str, products: "ProductIndex") -> list[str]:
+    """
+    Ovozda vergul bo'lmaydi: "ikkita non bir kilo shakar bitta sut" -> uchta tovar.
+    Faqat bir xil tartibda aytilgan gap bo'linadi (hamma miqdor nomdan oldin yoki hammasi keyin). Aralash gapni AI hal qiladi.
+    """
+    norm = re.sub(r"\b(\d+(?:[.,]\d+)?)([a-z]+)\b", lambda m: f"{m[1]} {m[2]}" if m[2] in _UNIT_ALIASES else m[0], _norm(part))
+    tokens = [t for t in norm.split() if t not in _FILLER_WORDS]
+    if any(t in ("yoq", "emas", "kerakmas", "bekor") for t in tokens):
+        return [part]
+    runs: list[tuple[bool, list[str]]] = []
+    i = 0
+    while i < len(tokens):
+        end = _quantity_end(tokens, i)
+        is_qty = end > i
+        chunk = tokens[i:end] if is_qty else [tokens[i]]
+        if runs and not is_qty and not runs[-1][0]:
+            runs[-1][1].extend(chunk)
+        else:
+            runs.append((is_qty, chunk))
+        i = end if is_qty else i + 1
+    kinds = [is_qty for is_qty, _ in runs]
+    if len(runs) < 4 or len(runs) % 2 or any(a == b for a, b in zip(kinds, kinds[1:])):
+        return [part]
+    # "bitta tuxum 10 dona ...": "10 dona" tovar nomining o'zida bor, bu yangi miqdor emasligi mumkin
+    for (_, words), (_, amount) in zip(runs, runs[1:]) if kinds[0] else []:
+        number, after = _read_number(amount, 0)
+        unit = _UNIT_ALIASES.get(amount[after]) if number and after < len(amount) else None
+        if unit and any(
+            n == f"{number:g}" and _UNIT_ALIASES.get(u) == unit and any(products._similar(w, t) for w in words for t in name)
+            for _, name in products.rows for n, u in zip(name, name[1:])
+        ):
+            return [part]
+    pairs = [(runs[n][1], runs[n + 1][1]) for n in range(0, len(runs), 2)]
+    return [" ".join(amount + words) for amount, words in (pairs if kinds[0] else [p[::-1] for p in pairs])]
+
+
 def _restore_dropped_items(parsed: dict, local: dict) -> None:
     """AI aytilgan tovarni jim tashlab ketsa, uni qaytaramiz: kassir ko'rib hal qiladi."""
     items = parsed.setdefault("items", [])
@@ -669,9 +731,28 @@ def quick_sale_command(shop, text: str) -> dict | None:
     return {**result, "transcript": text, "engine": "local"}
 
 
-def transcribe_audio(audio_bytes: bytes, audio_mime: str = "audio/webm", only_gemini: bool = False) -> str:
+_LISTEN_RULES = (
+    "Sen o'zbek tilidagi nutqni matnga aylantirasan. Gapiruvchi do'kon kassiri, ruscha so'zlar ham aralashadi.\n"
+    "Faqat mikrofonga yaqin odamning gapini so'zma-so'z, lotin yozuvida, imlosini to'g'rilab, so'zlarni ajratib yoz. "
+    "Fondagi boshqa ovozlar, shovqin va 'mmm', 'eee' kabilarni yozma. Hech narsa qo'shma, qisqartirma, javob berma.\n"
+    "Kassir odatda tovar va miqdor ('ikkita non, bir yarim kilo shakar, yigirma minglik guruch'), mijoz va nasiya, yoki "
+    "buyruq aytadi: 'jami qancha bo'ldi', 'oxirgisini olib tashla', 'savatni tozala', 'to'lovga o't', 'yuz ming naqd oldim', "
+    "'omborda nechta qoldi', 'narxi qancha', 'bugungi savdo qancha', 'yo'q, uchta emas'.\n"
+    "Bular faqat uslub namunasi: eshitilmagan so'zni yozma. Gap bo'lmasa transcript bo'sh qolsin."
+)
+
+
+def quick_transcripts(audio_bytes: bytes, audio_mime: str = "audio/webm"):
+    """Bir vaqtda eshitgan AI'larning matnlari, tezkori birinchi: (asosiymi, matn)."""
+    from apps.ai_assistant.key_pool import race_transcripts
+
+    clean_mime = (audio_mime or "audio/webm").split(";")[0].strip() or "audio/webm"
+    for is_main, text in race_transcripts(audio_bytes, clean_mime, _LISTEN_RULES):
+        yield is_main, text[:1000]
+
+
+def transcribe_audio(audio_bytes: bytes, audio_mime: str = "audio/webm") -> str:
     """
-    only_gemini: birinchi AI gapni tushunmaganda ikkinchi marta Gemini eshitadi.
     Ovozni faqat matnga aylantiradi. Tovarlar ro'yxati ATAYLAB berilmaydi: AI uni ko'rsa, "oxirgisini olib tashla"
     kabi gapni ham katalogdagi biror tovar deb "eshitadi".
     """
@@ -679,23 +760,14 @@ def transcribe_audio(audio_bytes: bytes, audio_mime: str = "audio/webm", only_ge
 
     if not has_any_ai_key("audio"):
         raise BusinessError("Ovozli buyruq uchun serverda AI kaliti sozlanmagan. Matn yozing.")
-    instruction = (
-        "Sen o'zbek tilidagi nutqni matnga aylantirasan. Gapiruvchi do'kon kassiri, ruscha so'zlar ham aralashadi.\n"
-        "Faqat mikrofonga yaqin odamning gapini so'zma-so'z, lotin yozuvida, imlosini to'g'rilab, so'zlarni ajratib yoz. "
-        "Fondagi boshqa ovozlar, shovqin va 'mmm', 'eee' kabilarni yozma. Hech narsa qo'shma, qisqartirma, javob berma.\n"
-        "Kassir odatda tovar va miqdor ('ikkita non, bir yarim kilo shakar, yigirma minglik guruch'), mijoz va nasiya, yoki "
-        "buyruq aytadi: 'jami qancha bo'ldi', 'oxirgisini olib tashla', 'savatni tozala', 'to'lovga o't', 'yuz ming naqd oldim', "
-        "'omborda nechta qoldi', 'narxi qancha', 'bugungi savdo qancha', 'yo'q, uchta emas'.\n"
-        "Bular faqat uslub namunasi: eshitilmagan so'zni yozma. Gap bo'lmasa transcript bo'sh qolsin."
-    )
     clean_mime = (audio_mime or "audio/webm").split(";")[0].strip() or "audio/webm"
     try:
         from apps.ai_assistant.key_pool import execute_transcribe_with_pool, get_candidate_keys
 
         cands = get_candidate_keys("audio")
-        if cands and cands[0].provider != "GEMINI" and not only_gemini:
+        if cands and cands[0].provider != "GEMINI":
             raw_transcript = execute_transcribe_with_pool(
-                audio_bytes, clean_mime, instruction, timeout_ms=14_000, total_ms=22_000
+                audio_bytes, clean_mime, _LISTEN_RULES, timeout_ms=14_000, total_ms=22_000
             )
         else:
             try:
@@ -705,19 +777,19 @@ def transcribe_audio(audio_bytes: bytes, audio_mime: str = "audio/webm", only_ge
                         {"type": "audio", "data": base64.b64encode(audio_bytes).decode("utf-8"), "mime_type": clean_mime},
                     ],
                     {"type": "object", "properties": {"transcript": {"type": "string"}}, "required": ["transcript"]},
-                    system_instruction=instruction,
+                    system_instruction=_LISTEN_RULES,
                     thinking_level="minimal",
-                    model=getattr(settings, "GEMINI_AUDIO_MODEL", "") or getattr(settings, "GEMINI_FAST_MODEL", "") or "gemini-3.5-flash-lite",
-                    timeout_ms=12_000,
-                    total_ms=20_000,
+                    model=settings.GEMINI_AUDIO_MODEL or settings.GEMINI_VOICE_MODEL,
+                    timeout_ms=6_000,
+                    total_ms=12_000,
                     capability="web_search",
                 )
                 raw_transcript = str(ans.get("transcript") or "")
             except Exception:
                 # Agar Gemini band bo'lsa, Groq/OpenAI Whisper zaxira kalitlari orqali matnga aylantiramiz
-                if not only_gemini and any(c.provider != "GEMINI" for c in cands):
+                if any(c.provider != "GEMINI" for c in cands):
                     raw_transcript = execute_transcribe_with_pool(
-                        audio_bytes, clean_mime, instruction, timeout_ms=14_000, total_ms=22_000
+                        audio_bytes, clean_mime, _LISTEN_RULES, timeout_ms=14_000, total_ms=22_000
                     )
                 else:
                     raise
@@ -730,7 +802,7 @@ def transcribe_audio(audio_bytes: bytes, audio_mime: str = "audio/webm", only_ge
     return transcript
 
 
-def parse_sale_command(shop, text: str) -> dict:
+def parse_sale_command(shop, text: str, also_heard: str = "") -> dict:
     products = _shop_index(shop)
     customers = list(Customer.objects.filter(shop=shop, is_deleted=False))
 
@@ -776,6 +848,11 @@ def parse_sale_command(shop, text: str) -> dict:
             )
             if transcript:
                 prompt += f"\nBUYRUQ: {transcript}"
+            if also_heard:
+                prompt += (
+                    f"\nIZOH (BU IKKINCHI BUYRUQ EMAS, o'sha bitta gapning zaxira eshitilishi — "
+                    f"faqat tushunarsiz so'zni aniqlashtir, tovarlarni ASLO ikki marta qo'shma): {also_heard}"
+                )
 
             schema = {
                 "type": "object",
@@ -800,15 +877,15 @@ def parse_sale_command(shop, text: str) -> dict:
                 },
                 "required": ["transcript", "items"],
             }
-            fast_model = getattr(settings, "GEMINI_FAST_MODEL", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite"
             parsed = _call_gemini_json(
                 prompt,
                 schema,
                 system_instruction=system_instruction,
                 thinking_level="minimal",
-                model=fast_model,
-                timeout_ms=7_000,
-                total_ms=10_000,
+                model=settings.GEMINI_VOICE_MODEL,
+                timeout_ms=4_000,
+                total_ms=9_000,
+                fast_first=True,
             )
             used_engine = "gemini"
         except Exception as exc:

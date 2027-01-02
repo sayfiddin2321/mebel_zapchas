@@ -16,10 +16,12 @@ import base64
 import io
 import json
 import logging
+import queue
 import re
 import threading
 import time
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -30,6 +32,12 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
+
+# Ulanish ochiq turadi: har gapda qaytadan ulanish (TLS) 0.3-0.5 soniya olardi
+HTTP = requests.Session()
+HTTP.mount("https://", requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=32))
+
+_LISTENERS = ThreadPoolExecutor(max_workers=32, thread_name_prefix="ovoz")
 
 _RR_LOCK = threading.Lock()
 _RR_LOCAL: dict[str, int] = {}
@@ -130,6 +138,8 @@ PROVIDER_CATALOG: dict[str, dict] = {
     },
 }
 
+FAST_PROVIDERS = ("GROQ", "CEREBRAS")
+
 _INVALID_MODEL_PLACEHOLDERS = {
     "ovozai",
     "ovoz",
@@ -199,7 +209,7 @@ _FAST_FIRST = ("haiku", "flash", "mini", "small", "lite", "gpt-oss-120b", "fast"
 def _discover_models(provider: str, base: str, headers: dict) -> list[str]:
     """Provayder eski modellarini o'chirib yuborsa, hozir bor modellarni o'zidan so'raymiz (tezkor/arzoni birinchi)."""
     try:
-        res = requests.get(f"{base}/models", headers=headers, timeout=6)
+        res = HTTP.get(f"{base}/models", headers=headers, timeout=6)
         rows = (res.json() or {}).get("data") or [] if res.status_code < 400 else []
         ids = [str(r.get("id") or "") for r in rows if isinstance(r, dict)]
     except Exception:
@@ -304,6 +314,8 @@ def _candidate_keys(capability: str, *, advance_rr: bool, include_cooling: bool 
             k = (obj.api_key or "").strip()
             if not k or k in seen_keys:
                 continue
+            if not include_cooling and cache.get(_busy_key(obj.id, capability)):
+                continue
             # Custom provayder uchun base_url majburiy
             if obj.provider == "CUSTOM" and not (obj.base_url or "").strip():
                 continue
@@ -356,6 +368,10 @@ def has_any_ai_key(capability: str = "json") -> bool:
     return bool(get_candidate_keys(capability, advance_rr=False))
 
 
+def _busy_key(key_id, capability: str) -> str:
+    return f"ai-busy:{key_id}:{capability}"
+
+
 def record_success(entry: KeyEntry) -> None:
     if not entry.id:
         return
@@ -388,7 +404,8 @@ def record_success(entry: KeyEntry) -> None:
         logger.debug("record_success skipped", exc_info=True)
 
 
-def record_failure(entry: KeyEntry, exc: Exception) -> None:
+def record_failure(entry: KeyEntry, exc: Exception, capability: str = "") -> None:
+    """capability berilsa va limit tugagan bo'lsa, kalit faqat shu ishdan dam oladi: matn limiti tugagani ovozni to'xtatmaydi."""
     if not entry.id:
         return
     try:
@@ -404,12 +421,16 @@ def record_failure(entry: KeyEntry, exc: Exception) -> None:
             cooldown_sec = 20  # Qisqa tarmoq xatosi
 
         now = timezone.now()
-        AIProviderKey.objects.filter(pk=entry.id).update(
-            error_count=F("error_count") + 1,
-            last_used_at=now,
-            last_error=msg,
-            cooldown_until=now + timedelta(seconds=cooldown_sec),
-        )
+        changes = {"error_count": F("error_count") + 1, "last_used_at": now, "last_error": msg}
+        if capability and cooldown_sec == 60:
+            # "Please try again in 3.2s" / "in 7m12s": provayder aytgan vaqtcha kutamiz
+            wait = re.search(r"try again in (?:(\d+)m)?([\d.]+)s", str(exc))
+            if wait:
+                cooldown_sec = min(600, max(2, int(wait[1] or 0) * 60 + int(float(wait[2])) + 1))
+            cache.set(_busy_key(entry.id, capability), 1, cooldown_sec)
+        else:
+            changes["cooldown_until"] = now + timedelta(seconds=cooldown_sec)
+        AIProviderKey.objects.filter(pk=entry.id).update(**changes)
     except Exception:
         logger.debug("record_failure skipped", exc_info=True)
 
@@ -484,7 +505,7 @@ def _call_anthropic_json(
             "system": sys_text,
             "messages": [{"role": "user", "content": user_content}],
         }
-        res = requests.post(f"{base}/messages", headers=headers, json=body, timeout=max(3.0, timeout_ms / 1000.0))
+        res = HTTP.post(f"{base}/messages", headers=headers, json=body, timeout=max(3.0, timeout_ms / 1000.0))
         if _key_is_unusable(res):
             raise RuntimeError(f"HTTP {res.status_code}: {res.text[:220]}")
         if res.status_code >= 400:
@@ -559,9 +580,11 @@ def _call_openai_compat_json(
                 ],
                 "temperature": 0.1,
             }
+            if "gpt-oss" in model_name:
+                body["reasoning_effort"] = "low"
             if use_json_mode:
                 body["response_format"] = {"type": "json_object"}
-            res = requests.post(
+            res = HTTP.post(
                 f"{base}/chat/completions",
                 headers=headers,
                 json=body,
@@ -574,7 +597,7 @@ def _call_openai_compat_json(
                 continue
             if res.status_code >= 400:
                 _note_model_error(entry.provider, model_name, res)
-                last_err = RuntimeError(f"HTTP {res.status_code}: {res.text[:220]}")
+                last_err = RuntimeError(f"HTTP {res.status_code}: {res.text[:500]}")
                 logger.warning("%s model %s failed (%s), trying fallback model", entry.provider, model_name, res.status_code)
                 break
             data = res.json()
@@ -650,9 +673,15 @@ def execute_json_with_pool(
     model: str | None = None,
     timeout_ms: int = 14_000,
     total_ms: int = 30_000,
+    fast_first: bool = False,
 ) -> dict:
-    """Barcha faol AI kalitlari bo'ylab qat'iy teng va xatosiz JSON chaqiruv."""
+    """
+    Barcha faol AI kalitlari bo'ylab qat'iy teng va xatosiz JSON chaqiruv.
+    fast_first: kassir kutib turgan ish (ovozli savdo) uchun tezkor provayderlar navbatsiz birinchi so'raladi.
+    """
     candidates = get_candidate_keys(capability)
+    if fast_first:
+        candidates.sort(key=lambda e: e.provider not in FAST_PROVIDERS)
     if not candidates:
         raise RuntimeError("Faol AI API kaliti topilmadi")
 
@@ -680,7 +709,7 @@ def execute_json_with_pool(
             return out
         except Exception as exc:
             last_err = exc
-            record_failure(entry, exc)
+            record_failure(entry, exc, capability)
             logger.warning("AI key '%s' (%s) failed (%s), failing over to next key", entry.name, entry.provider, type(exc).__name__)
             continue
 
@@ -693,7 +722,7 @@ def _call_ovozai_transcribe(entry: KeyEntry, audio_bytes: bytes, clean_mime: str
     base = (entry.base_url or meta["base_url"]).rstrip("/")
     model_name = _clean_model_name(entry.model_name, "OVOZAI", "audio")
     ext = "wav" if "wav" in clean_mime else "m4a" if "mp4" in clean_mime else "ogg" if "ogg" in clean_mime else "mp3" if "mpeg" in clean_mime else "webm"
-    res = requests.post(
+    res = HTTP.post(
         f"{base}/audio/transcriptions",
         headers={"Authorization": f"Bearer {entry.api_key}"},
         files={"file": (f"voice.{ext}", audio_bytes, clean_mime)},
@@ -704,6 +733,92 @@ def _call_ovozai_transcribe(entry: KeyEntry, audio_bytes: bytes, clean_mime: str
         raise RuntimeError(f"HTTP {res.status_code}: {res.text[:220]}")
     data = res.json() if res.content else {}
     return str((data or {}).get("text") or "").strip()
+
+
+def _transcribe_with(entry: KeyEntry, audio_bytes: bytes, clean_mime: str, instruction: str, timeout_ms: int) -> str:
+    """Bitta kalit orqali ovozni matnga aylantirish."""
+    ext = "wav" if "wav" in clean_mime else "m4a" if "mp4" in clean_mime else "ogg" if "ogg" in clean_mime else "webm"
+    if entry.provider == "OVOZAI":
+        # OvozAI javobi 9 soniyadan kechiksa darhol zaxira Groq Whisper / Gemini ga o'tamiz (kassir kutmaydi!)
+        text = _call_ovozai_transcribe(entry, audio_bytes, clean_mime, min(9.0, timeout_ms / 1000.0))
+    elif entry.provider == "GEMINI":
+        schema = {"type": "object", "properties": {"transcript": {"type": "string"}}, "required": ["transcript"]}
+        payload = [
+            {"type": "text", "text": "Shu ovozni matnga aylantir."},
+            {"type": "audio", "data": base64.b64encode(audio_bytes).decode("utf-8"), "mime_type": clean_mime},
+        ]
+        model_pref = (
+            (entry.model_name if (entry.model_name or "").lower() not in _INVALID_MODEL_PLACEHOLDERS else "")
+            or settings.GEMINI_AUDIO_MODEL
+            or settings.GEMINI_VOICE_MODEL
+        )
+        ans = _call_gemini_entry_json(entry, payload, schema, instruction, "minimal", model_pref, timeout_ms, time.monotonic() + timeout_ms / 1000.0)
+        text = str(ans.get("transcript") or "").strip()
+    else:
+        meta = PROVIDER_CATALOG.get(entry.provider, PROVIDER_CATALOG["OPENAI"])
+        base = (entry.base_url or meta.get("base_url") or "https://api.openai.com/v1").rstrip("/")
+        whisper_model = meta.get("whisper_model", "whisper-1")
+        res = HTTP.post(
+            f"{base}/audio/transcriptions",
+            headers={"Authorization": f"Bearer {entry.api_key}"},
+            files={"file": (f"voice.{ext}", audio_bytes, clean_mime)},
+            data={
+                "model": whisper_model,
+                # Sonlar yozilishini o'rgatadi. To'liq gap yozilmagan: shovqinda AI uni "eshitib" qo'yishi mumkin
+                "prompt": (
+                    "O'zbekcha savdo. Sonlar: bitta, ikkita, uchta, to'rtta, beshta, o'nta, yarim, bir yarim, yuz, ming, "
+                    "yigirma minglik. Birliklar: kilo, gramm, dona, litr. Gaplar: jami qancha bo'ldi, yo'q, olib tashla, nasiya."
+                ),
+                "temperature": "0",
+                **({"language": "uz"} if entry.provider == "GROQ" else {}),
+            },
+            timeout=max(3.0, timeout_ms / 1000.0),
+        )
+        if res.status_code >= 400:
+            raise RuntimeError(f"HTTP {res.status_code}: {res.text[:500]}")
+        text = str((res.json() or {}).get("text") or "").strip()
+    return text
+
+
+def race_transcripts(audio_bytes: bytes, clean_mime: str, instruction: str, *, max_wait_s: float = 9.0, extra_wait_s: float = 3.0):
+    """
+    Ovozni ikkita AI BIR VAQTDA eshitadi: eng tezkori (Groq, u bo'lmasa keyingi provayder) va asosiy ovoz AI'si.
+    (asosiymi, matn) juftliklari tayyor bo'lishi bilan beriladi: birinchisi yetarli bo'lsa ikkinchisi kutilmaydi.
+    """
+    from django.db import connection
+
+    cands = get_candidate_keys("audio")
+    fast = next((e for e in cands if e.provider == "GROQ"), None)
+    main = next((e for e in cands if e.provider != "GROQ"), None)
+    if main and not fast:
+        fast = next((e for e in cands if e.provider != main.provider), None)
+    entries = [e for e in (fast, main) if e]
+    done: queue.Queue = queue.Queue()
+
+    def listen(entry: KeyEntry) -> None:
+        text = ""
+        try:
+            text = _transcribe_with(entry, audio_bytes, clean_mime, instruction, int(max_wait_s * 1000))
+            record_success(entry)
+        except Exception as exc:
+            record_failure(entry, exc, "audio")
+            logger.warning("Audio transcribe failed on '%s' (%s)", entry.name, entry.provider)
+        finally:
+            done.put((entry is main, text))
+            connection.close()
+
+    for entry in entries:
+        _LISTENERS.submit(listen, entry)
+    deadline = time.monotonic() + max_wait_s
+    for _ in entries:
+        try:
+            is_main, text = done.get(timeout=max(0.01, deadline - time.monotonic()))
+        except queue.Empty:
+            return
+        if text:
+            yield is_main, text
+            # Bitta matn qo'lda bor: ikkinchisi cho'zilib ketsa kassir kutib qolmaydi
+            deadline = min(deadline, time.monotonic() + extra_wait_s)
 
 
 def execute_transcribe_with_pool(
@@ -721,52 +836,18 @@ def execute_transcribe_with_pool(
 
     deadline = time.monotonic() + total_ms / 1000.0
     last_err: Exception | None = None
-    ext = "wav" if "wav" in clean_mime else "m4a" if "mp4" in clean_mime else "ogg" if "ogg" in clean_mime else "webm"
 
     for entry in candidates:
         left_ms = int((deadline - time.monotonic()) * 1000)
         if left_ms < 1500:
             break
         try:
-            if entry.provider == "OVOZAI":
-                # OvozAI javobi 9 soniyadan kechiksa darhol zaxira Groq Whisper / Gemini ga o'tamiz (kassir kutmaydi!)
-                text = _call_ovozai_transcribe(entry, audio_bytes, clean_mime, min(9.0, min(timeout_ms, left_ms) / 1000.0))
-            elif entry.provider == "GEMINI":
-                schema = {"type": "object", "properties": {"transcript": {"type": "string"}}, "required": ["transcript"]}
-                payload = [
-                    {"type": "text", "text": "Shu ovozni matnga aylantir."},
-                    {"type": "audio", "data": base64.b64encode(audio_bytes).decode("utf-8"), "mime_type": clean_mime},
-                ]
-                model_pref = (
-                    (entry.model_name if (entry.model_name or "").lower() not in _INVALID_MODEL_PLACEHOLDERS else "")
-                    or getattr(settings, "GEMINI_AUDIO_MODEL", "")
-                    or getattr(settings, "GEMINI_FAST_MODEL", "gemini-3.5-flash-lite")
-                )
-                ans = _call_gemini_entry_json(entry, payload, schema, instruction, "minimal", model_pref, min(timeout_ms, left_ms), deadline)
-                text = str(ans.get("transcript") or "").strip()
-            else:
-                meta = PROVIDER_CATALOG.get(entry.provider, PROVIDER_CATALOG["OPENAI"])
-                base = (entry.base_url or meta.get("base_url") or "https://api.openai.com/v1").rstrip("/")
-                whisper_model = meta.get("whisper_model", "whisper-1")
-                res = requests.post(
-                    f"{base}/audio/transcriptions",
-                    headers={"Authorization": f"Bearer {entry.api_key}"},
-                    files={"file": (f"voice.{ext}", audio_bytes, clean_mime)},
-                    data={
-                        "model": whisper_model,
-                        "prompt": "O'zbekcha va ruscha savdo buyrug'i: non, shakar, kola, kilo, dona, nasiya.",
-                        **({"language": "uz"} if entry.provider == "GROQ" else {}),
-                    },
-                    timeout=max(3.0, min(timeout_ms, left_ms) / 1000.0),
-                )
-                if res.status_code >= 400:
-                    raise RuntimeError(f"HTTP {res.status_code}: {res.text[:200]}")
-                text = str((res.json() or {}).get("text") or "").strip()
+            text = _transcribe_with(entry, audio_bytes, clean_mime, instruction, min(timeout_ms, left_ms))
             record_success(entry)
             return text
         except Exception as exc:
             last_err = exc
-            record_failure(entry, exc)
+            record_failure(entry, exc, "audio")
             logger.warning("Audio transcribe failed on '%s' (%s), trying next", entry.name, entry.provider)
             continue
 
@@ -791,7 +872,7 @@ def test_provider_key(obj) -> dict:
         if entry.provider == "OVOZAI":
             # OvozAI rasmiy /v1/balance orqali (0 kredit sarflab, 200ms da!) kalit va balansni tekshiramiz
             base = (entry.base_url or PROVIDER_CATALOG["OVOZAI"]["base_url"]).rstrip("/")
-            res = requests.get(f"{base}/balance", headers={"Authorization": f"Bearer {entry.api_key}"}, timeout=10)
+            res = HTTP.get(f"{base}/balance", headers={"Authorization": f"Bearer {entry.api_key}"}, timeout=10)
             if res.status_code >= 400:
                 raise RuntimeError(f"HTTP {res.status_code}: {res.text[:220]}")
             bal = res.json() if res.content else {}

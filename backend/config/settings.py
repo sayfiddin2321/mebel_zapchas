@@ -201,6 +201,8 @@ GEMINI_API_KEYS = [] if "test" in sys.argv else [
 ]
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-helium")
 GEMINI_FAST_MODEL = os.getenv("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite")
+# Kassir kutib turadigan ish uchun eng tez javob beradigan model
+GEMINI_VOICE_MODEL = os.getenv("GEMINI_VOICE_MODEL", "gemini-3.1-flash-lite")
 # Bo'sh bo'lsa ovoz uchun ham tezkor model ishlatiladi
 GEMINI_AUDIO_MODEL = os.getenv("GEMINI_AUDIO_MODEL", "")
 

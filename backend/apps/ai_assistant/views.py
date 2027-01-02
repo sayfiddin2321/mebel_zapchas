@@ -1,3 +1,5 @@
+import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from django.conf import settings
@@ -28,6 +30,7 @@ from apps.ai_assistant.services import (
     identify_product_image,
     parse_sale_command,
     quick_sale_command,
+    quick_transcripts,
     scan_invoice_image,
     transcribe_audio,
     use_ai_quota,
@@ -35,6 +38,8 @@ from apps.ai_assistant.services import (
 from apps.common.exceptions import BusinessError
 from apps.common.permissions import IsActiveShopMember, IsSuperAdmin, make_employee_permission
 
+
+logger = logging.getLogger(__name__)
 
 MAX_AUDIO = 5 * 1024 * 1024
 
@@ -109,28 +114,38 @@ class AIParseSaleView(APIView):
         return command_result(command, text) if command else quick_sale_command(shop, text)
 
     def _listen(self, shop, user, audio, mime):
-        """Birinchi AI gapni noto'g'ri eshitib hech narsa topilmasa, Gemini bir marta qayta eshitadi."""
-        cands = get_candidate_keys("audio", advance_rr=False)
-        second = bool(cands) and cands[0].provider != "GEMINI" and any(c.provider == "GEMINI" for c in cands)
-        first, problem = None, None
-        try:
-            text = transcribe_audio(audio, mime)
-            first = self._without_ai(shop, user, text) or parse_sale_command(shop, text)
-            if "command" in first or first.get("items"):
-                return first
-        except BusinessError as exc:
-            problem = exc
-        if second:
-            try:
-                text = transcribe_audio(audio, mime, only_gemini=True)
-                again = self._without_ai(shop, user, text) or parse_sale_command(shop, text)
-                if "command" in again or again.get("items") or first is None:
-                    return again
-            except BusinessError:
-                pass
-        if first is None:
-            raise problem
-        return first
+        """
+        Ikkita AI bir vaqtda eshitadi. Tezkorining matni o'zi tushunarli bo'lsa javob darhol qaytadi,
+        bo'lmasa ikkinchisining matni ham olinadi va shundan keyingina tahlil AI'ga boradi.
+        """
+        started = time.monotonic()
+        heard = {}
+        result = None
+        for is_main, text in quick_transcripts(audio, mime):
+            heard[is_main] = text
+            result = self._without_ai(shop, user, text)
+            if result and not self._nothing_found(result):
+                break
+        if result is None:
+            if heard:
+                text, other = heard.get(True) or heard[False], heard.get(False, "") if True in heard else ""
+            else:
+                text, other = transcribe_audio(audio, mime), ""
+            result = self._without_ai(shop, user, text) or parse_sale_command(shop, text, other)
+            if not result.get("command") and result.get("engine") != "local":
+                # Chala eshitilgan gapni AI taxmin bilan to'ldiradi ("buyr yarim kilo" -> 0.5): kassir tekshirmasdan savatga tushmasin
+                for item in result["items"]:
+                    item["confidence"] = min(item["confidence"], 0.8)
+        logger.info("Ovozli savdo: %.1f s, %s", time.monotonic() - started, result.get("engine"))
+        return result
+
+    @staticmethod
+    def _nothing_found(result) -> bool:
+        """"Bazada topilmadi" degan javob noto'g'ri eshitilgandan ham chiqadi: ikkinchi AI'ni ham kutamiz."""
+        command = result.get("command") or {}
+        return command.get("answer", "").endswith("topilmadi.") or (
+            command.get("action") == "REMOVE_ITEM" and not command.get("product_uuids")
+        )
 
 
 class AIScanInvoiceView(APIView):

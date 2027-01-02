@@ -1,3 +1,4 @@
+import time
 from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -33,7 +34,7 @@ class PoolReliabilityTests(TestCase):
     def test_single_cooling_key_is_still_tried(self):
         self.key(cooldown_until=timezone.now() + timedelta(seconds=50))
         self.assertTrue(kp.has_any_ai_key("json"))
-        with patch.object(kp.requests, "post", return_value=GOOD):
+        with patch.object(kp.HTTP, "post", return_value=GOOD):
             self.assertEqual(kp.execute_json_with_pool("x", SCHEMA), {"ok": True})
 
     def test_ready_key_goes_before_cooling_one(self):
@@ -50,7 +51,7 @@ class PoolReliabilityTests(TestCase):
             asked.append(json["model"])
             return GOOD if json["model"] == "qwen-flash" else GONE
 
-        with patch.object(kp.requests, "post", side_effect=post), patch.object(kp.requests, "get", return_value=models):
+        with patch.object(kp.HTTP, "post", side_effect=post), patch.object(kp.HTTP, "get", return_value=models):
             self.assertEqual(kp.execute_json_with_pool("x", SCHEMA), {"ok": True})
             self.assertEqual(asked, ["old-model", "qwen-flash"])
             kp.execute_json_with_pool("x", SCHEMA)
@@ -59,7 +60,7 @@ class PoolReliabilityTests(TestCase):
     def test_key_without_money_is_left_at_once(self):
         self.key(provider="OPENAI", api_key="sk-proj-empty1")
         broke = res(429, {"error": {"type": "insufficient_quota"}})
-        with patch.object(kp.requests, "post", return_value=broke) as post, self.assertRaises(RuntimeError):
+        with patch.object(kp.HTTP, "post", return_value=broke) as post, self.assertRaises(RuntimeError):
             kp.execute_json_with_pool("x", SCHEMA)
         self.assertEqual(post.call_count, 1)
 
@@ -105,8 +106,8 @@ class AddedWordTests(TestCase):
             self.assertGreaterEqual(exact["confidence"], 0.85)
 
 
-class SecondListenTests(TestCase):
-    def test_gemini_listens_again_only_when_first_ai_understood_nothing(self):
+class TwoListenersTests(TestCase):
+    def test_second_ai_is_used_only_when_first_is_unclear(self):
         from django.core.files.uploadedfile import SimpleUploadedFile
         from rest_framework.test import APIClient
 
@@ -120,14 +121,66 @@ class SecondListenTests(TestCase):
         owner = User.objects.create_user(phone="+998901112298", password="x", full_name="E", role="SHOP_OWNER", shop=shop)
         unit = Unit.objects.create(shop=shop, name="Dona", short_name="dona")
         Product.objects.create(shop=shop, name="Non", base_unit=unit, sell_price=4000, cost_price=3000, stock_qty=50)
-        for prov, k in (("OVOZAI", "ovz_1234567"), ("GEMINI", "AIza1234567")):
-            AIProviderKey.objects.create(name=prov, provider=prov, api_key=k)
         api = APIClient()
         api.force_authenticate(owner)
-        for heard, calls in [({False: "iki ton", True: "ikkita non"}, 2), ({False: "ikkita non", True: "boshqa"}, 1)]:
-            with patch.object(views, "transcribe_audio", side_effect=lambda a, m, only_gemini=False: heard[only_gemini]) as ear, patch.object(
-                views, "parse_sale_command", return_value={"items": [], "unmatched": [{"query": "iki ton"}]}
-            ):
+        for heard, used, parsed in [
+            (["ikkita non", "boshqa"], 1, 0),
+            (["iki ton", "ikkita non"], 2, 0),
+            (["choynakni olib tashla", "nonni olib tashla"], 2, 0),
+            (["iki ton", "ikki tonn"], 2, 1),
+        ]:
+            taken = []
+
+            def race(audio, mime):
+                for n, text in enumerate(heard):
+                    taken.append(text)
+                    yield n == 1, text
+
+            with patch.object(views, "quick_transcripts", side_effect=race), patch.object(
+                views, "parse_sale_command", return_value={"items": [], "unmatched": []}
+            ) as parse:
                 audio = SimpleUploadedFile("v.webm", b"x" * 500, content_type="audio/webm")
                 data = api.post("/api/v1/ai/parse-sale/", {"audio": audio}).data
-            self.assertEqual(([(i["name"], i["quantity"]) for i in data["items"]], ear.call_count), ([("Non", 2.0)], calls))
+            self.assertEqual((len(taken), parse.call_count), (used, parsed), heard)
+            if parsed:
+                self.assertEqual(parse.call_args.args[1:], ("ikki tonn", "iki ton"))
+            elif "command" in data:
+                self.assertEqual(len(data["command"]["product_uuids"]), 1)
+            else:
+                self.assertEqual([(i["name"], i["quantity"]) for i in data["items"]], [("Non", 2.0)])
+
+
+class RaceTests(TestCase):
+    """Ikkala AI bir vaqtda eshitadi: sekini tezkorini kuttirmaydi."""
+
+    def race(self, answers, **kw):
+        entries = [kp.KeyEntry(None, p, p, p) for p in answers]
+
+        def hear(entry, *a):
+            delay, text = answers[entry.provider]
+            time.sleep(delay)
+            if text is None:
+                raise RuntimeError("HTTP 503")
+            return text
+
+        with patch.object(kp, "get_candidate_keys", return_value=entries), patch.object(kp, "_transcribe_with", side_effect=hear):
+            return list(kp.race_transcripts(b"x", "audio/webm", "", **kw))
+
+    def test_order_failure_and_waiting_limit(self):
+        self.assertEqual(self.race({"OVOZAI": (0.2, "asosiy"), "GROQ": (0, "tez")}), [(False, "tez"), (True, "asosiy")])
+        self.assertEqual(self.race({"OVOZAI": (0, "asosiy"), "GROQ": (0, None)}), [(True, "asosiy")])
+        self.assertEqual(self.race({"OVOZAI": (0, None), "GEMINI": (0, "zaxira")}), [(False, "zaxira")])
+        self.assertEqual(self.race({"OVOZAI": (0.6, "kech"), "GROQ": (0, "tez")}, extra_wait_s=0.1), [(False, "tez")])
+        self.assertEqual(self.race({}), [])
+
+    def test_text_limit_does_not_stop_listening(self):
+        key = AIProviderKey.objects.create(name="g", provider="GROQ", api_key="gsk_race_1")
+        cache.clear()
+        kp.record_failure(kp.get_candidate_keys("json")[0], RuntimeError("HTTP 429: rate limit"), "json")
+        self.assertEqual([e.id for e in kp._candidate_keys("audio", advance_rr=False)], [key.id])
+        self.assertEqual(kp._candidate_keys("json", advance_rr=False), [])
+        for text, seconds in (("Please try again in 3.2s.", 4), ("Please try again in 7m12s.", 433), ("", 60)):
+            with patch.object(kp.cache, "set") as put:
+                kp.record_failure(kp.get_candidate_keys("audio")[0], RuntimeError("HTTP 429: rate limit. " + text), "audio")
+            self.assertEqual(put.call_args.args[2], seconds)
+        cache.clear()
